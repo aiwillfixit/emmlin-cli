@@ -1,0 +1,18 @@
+services:
+  emmlin:
+    build: .
+    restart: unless-stopped
+    volumes:
+      - emmlin-config:/root/.config/emmlin
+      - sc-config:/root/.config/scalable-cli
+      - emmlin-data:/data
+    # First-time login must be interactive:
+    #   docker compose run --rm --entrypoint sh emmlin
+    #   sc login --local-read-only
+    #   emmlin login --no-browser
+    #   emmlin sync
+
+volumes:
+  emmlin-config:
+  sc-config:
+  emmlin-data:

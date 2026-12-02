@@ -1,0 +1,64 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	ServerURL    string     `yaml:"server_url"`
+	APIToken     string     `yaml:"api_token"`
+	SCPath       string     `yaml:"sc_path"`
+	SyncInterval string     `yaml:"sync_interval"`
+	LastSyncAt   *time.Time `yaml:"last_sync_at,omitempty"`
+}
+
+func Default() Config {
+	return Config{
+		ServerURL:    "http://localhost:8080",
+		APIToken:     "",
+		SCPath:       "sc",
+		SyncInterval: "2h",
+	}
+}
+
+func DefaultPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "emmlin", "config.yaml"), nil
+}
+
+func Load(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.SCPath == "" {
+		cfg.SCPath = "sc"
+	}
+	if cfg.SyncInterval == "" {
+		cfg.SyncInterval = "2h"
+	}
+	if cfg.ServerURL == "" {
+		return Config{}, fmt.Errorf("server_url is required")
+	}
+	return cfg, nil
+}
+
+func (c Config) Save(path string) error {
+	data, err := yaml.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}

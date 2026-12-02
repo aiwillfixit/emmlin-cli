@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Run unit tests with race detector
+        run: go test -race -v ./...
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Build binary
+        run: go build -trimpath -o emmlin ./cmd/emmlin
+
+      - name: Verify strict read-only sc invocations
+        run: |
+          if grep -rnE 'runJSON(Context)?\([^)]*"(order|orders|buy|sell|cancel|create|delete|remove|add|modify|withdraw|deposit)"' internal/sc/; then
+            echo "ERROR: Forbidden write sc command detected in internal/sc/"
+            exit 1
+          fi
+          echo "Read-only audit passed."

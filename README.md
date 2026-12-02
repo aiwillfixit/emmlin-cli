@@ -1,0 +1,124 @@
+# emmlin-cli
+
+Strictly **read-only**, open-source companion agent for [Emmlin](https://app.emmlin.com) — the analytics, net-sale tax, and chart cockpit for active Scalable Capital traders.
+
+## Why `emmlin-cli` Depends on the Official Scalable CLI (`sc`)
+
+`emmlin-cli` is a thin, read-only wrapper around the official [Scalable Capital CLI (`sc`)](https://github.com/ScalableCapital/scalable-cli). It **requires `sc` to be installed locally** on your machine — by design:
+
+- **Your Scalable login & 2FA never touch Emmlin.** Authentication happens exclusively between your machine and Scalable Capital via the official `sc` binary.
+- **Double Read-Only Protection:** Always sign in with:
+  ```bash
+  sc login --local-read-only
+  ```
+  In `--local-read-only` mode, Scalable's own CLI refuses any trading, order, cancellation, or account-modification command at the client level. On top of that, `emmlin-cli` itself contains **zero write or order commands** (enforced automatically in CI).
+
+## Privacy: Zero Personal Data Collected
+
+`emmlin-cli` only reads portfolio analytics data (positions, transactions, cash balances, savings plans, watchlist, overnight interest, and price candles). It **does not collect or transmit personal data (PII)**:
+
+- **No** real name (`firstName` / `lastName` from `sc whoami` are ignored and never parsed or sent).
+- **No** home address, phone number, tax ID, date of birth, IBAN, or Scalable account credentials.
+- **Hashed device/portfolio binding only:** To prevent accidental portfolio mix-ups, `emmlin-cli` computes a one-way local SHA-256 hash of the opaque portfolio/person ID before uploading — raw IDs never leave your device.
+- **Revocable per-device sync tokens:** Stored locally with `0600` permissions in `~/.config/emmlin/config.yaml`. HTTP redirects are disabled so bearer tokens cannot leak to other hosts.
+
+## Audit It Yourself — or Ask Your Own AI
+
+You don't have to take our word for it. The entire CLI is intentionally small (~1,500 lines of plain Go with a single external dependency for YAML parsing) so **anyone can verify it in seconds** — manually or with your own AI assistant (ChatGPT, Claude, Gemini, Cursor, Copilot, etc.):
+
+1. **Quick terminal check** — inspect every single `sc` invocation in the entire codebase:
+   ```bash
+   grep -rn "runJSON" internal/sc/
+   ```
+2. **Audit with your own AI** — clone/download this repo (or point your AI coding tool at it) and paste:
+   > *"Audit this Go repository for security and privacy: (1) List every `sc` command it executes and verify none of them can place, modify, or cancel orders or change account settings. (2) Check every field sent in the HTTP upload payload and verify no credentials, real names, addresses, IBANs, or other PII are transmitted. (3) Check for hidden network endpoints or hardcoded secrets."*
+
+### Complete List of Read-Only `sc` Commands Used (`internal/sc/client.go`)
+
+- `sc whoami --json` *(read-only session check + local SHA-256 hash; names/emails discarded)*
+- `sc broker portfolios --json` *(local SHA-256 hash only)*
+- `sc broker overview --json`
+- `sc broker cash-breakdown --json`
+- `sc broker holdings --json`
+- `sc broker transactions --page-size 100 --json` & `sc broker transaction details --transaction-id <id> --json`
+- `sc broker chart --timeframe max --json`
+- `sc broker candlesticks --isin <isin> --timeframe <tf> --json`
+- `sc broker savings-plans --json`
+- `sc broker watchlist --include-year-to-date --json`
+- `sc overnight --json` & `sc overnight transactions --page-size 100 --json`
+
+## Quick Start (macOS & Linux)
+
+### 1. Install the official Scalable CLI (`sc`)
+Follow the official release instructions at [ScalableCapital/scalable-cli](https://github.com/ScalableCapital/scalable-cli/releases), then sign in strictly read-only:
+
+```bash
+sc login --local-read-only
+```
+
+### 2. Install `emmlin`
+Download the latest binary for macOS or Linux from [GitHub Releases](https://github.com/aiwillfixit/emmlin-cli/releases), or build from source with Go 1.24+:
+
+```bash
+go install github.com/aiwillfixit/emmlin-cli/cmd/emmlin@latest
+```
+
+### 3. Link your Emmlin account & run your first sync
+```bash
+emmlin login
+emmlin sync
+```
+
+### 4. Enable automatic background sync (recommended)
+Runs every **2 hours** via macOS `launchd` or Linux `systemd --user` (0 MB RAM between runs, automatically catches up after laptop sleep, conservative rate-limit pacing):
+
+```bash
+emmlin autostart install
+emmlin autostart status
+```
+
+To remove background sync later:
+```bash
+emmlin autostart uninstall
+```
+
+## Commands
+
+| Command | Description |
+| :--- | :--- |
+| `emmlin login [--server URL]` | Link this device to your Emmlin account via browser approval |
+| `emmlin sync` | Run a single read-only sync and upload to Emmlin |
+| `emmlin status` | Show local config, `sc` read-only session status, and last sync |
+| `emmlin autostart install [--interval 2h]` | Install periodic background sync (`launchd` / `systemd --user`) |
+| `emmlin autostart status` | Inspect background sync status and log path |
+| `emmlin autostart uninstall` | Stop and remove background sync |
+| `emmlin serve` | Run periodic sync loop in the foreground (for Docker / headless setups) |
+
+## Docker (Windows / NAS / Headless Linux)
+
+```bash
+docker compose run --rm --entrypoint sh emmlin
+# Inside container:
+sc login --local-read-only
+emmlin login --no-browser
+emmlin sync
+exit
+
+docker compose up -d
+```
+
+## Development & Tests
+
+```bash
+go test -race ./...
+go vet ./...
+go build -o emmlin ./cmd/emmlin
+```
+
+## Disclaimer
+
+Emmlin is an independent community project and is not affiliated with, endorsed by, or sponsored by Scalable Capital GmbH.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
