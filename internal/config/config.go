@@ -27,6 +27,19 @@ func Default() Config {
 }
 
 func DefaultPath() (string, error) {
+	if override := os.Getenv("EMMLIN_CONFIG"); override != "" {
+		if override == "~" || (len(override) > 1 && override[:2] == "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+			if override == "~" {
+				return home, nil
+			}
+			return filepath.Join(home, override[2:]), nil
+		}
+		return override, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
