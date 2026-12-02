@@ -16,7 +16,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w
+      - -s -w -X github.com/aiwillfixit/emmlin-cli/internal/cli.Version={{.Version}}
     goos:
       - darwin
       - linux

@@ -56,12 +56,16 @@ Follow the official release instructions at [ScalableCapital/scalable-cli](https
 sc login --local-read-only
 ```
 
-### 2. Install `emmlin`
-Download the latest binary for macOS or Linux from [GitHub Releases](https://github.com/aiwillfixit/emmlin-cli/releases), or build from source with Go 1.24+:
+### 2. Install or update `emmlin`
+Install (or update) the prebuilt macOS/Linux binary with automatic SHA256 verification:
 
 ```bash
-go install github.com/aiwillfixit/emmlin-cli/cmd/emmlin@latest
+curl -fsSL https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.sh | sh
 ```
+
+*(Alternatively, download a tarball manually from [GitHub Releases](https://github.com/aiwillfixit/emmlin-cli/releases), or build from source with `go install github.com/aiwillfixit/emmlin-cli/cmd/emmlin@latest`.)*
+
+`emmlin` checks for newer releases at most once every 24 hours and prints the update command when a new version is available (disable with `EMMLIN_NO_UPDATE_CHECK=1`, or run `emmlin update` anytime).
 
 ### 3. Link your Emmlin account & run your first sync
 ```bash
@@ -93,6 +97,8 @@ emmlin autostart uninstall
 | `emmlin autostart status` | Inspect background sync status and log path |
 | `emmlin autostart uninstall` | Stop and remove background sync |
 | `emmlin serve` | Run periodic sync loop in the foreground (for Docker / headless setups) |
+| `emmlin version` | Show installed version |
+| `emmlin update` | Check for newer releases and print the update command |
 
 ## Docker (Windows / NAS / Headless Linux)
 

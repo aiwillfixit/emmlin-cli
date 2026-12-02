@@ -12,25 +12,37 @@ func Execute(args []string) error {
 		return nil
 	}
 
+	var err error
 	switch args[0] {
 	case "help", "-h", "--help":
 		printHelp()
+		maybeNotifyUpdate()
 		return nil
+	case "version", "-v", "--version":
+		err = runVersion()
+		maybeNotifyUpdate()
+		return err
+	case "update":
+		return runUpdate()
 	case "init":
-		return runInit(args[1:])
+		err = runInit(args[1:])
 	case "login":
-		return runLogin(args[1:])
+		err = runLogin(args[1:])
 	case "status":
-		return runStatus(args[1:])
+		err = runStatus(args[1:])
 	case "sync":
-		return runSync(args[1:])
+		err = runSync(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "autostart":
-		return runAutostart(args[1:])
+		err = runAutostart(args[1:])
 	default:
 		return fmt.Errorf("unknown command %q (try: emmlin help)", args[0])
 	}
+	if err == nil {
+		maybeNotifyUpdate()
+	}
+	return err
 }
 
 func printHelp() {
@@ -44,6 +56,8 @@ Usage:
   emmlin sync              Pull broker data and upload to server
   emmlin serve             Run periodic sync daemon in foreground
   emmlin autostart         Manage background periodic sync (launchd / systemd)
+  emmlin version           Show installed version
+  emmlin update            Check for newer releases and show update command
   emmlin help              Show this help
 
 Requires official Scalable CLI (sc) on PATH and sc login --local-read-only.

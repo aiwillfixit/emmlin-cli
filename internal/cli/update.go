@@ -1,0 +1,203 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Version is injected at release build time via -ldflags.
+var Version = "dev"
+
+const (
+	githubLatestReleaseURL = "https://api.github.com/repos/aiwillfixit/emmlin-cli/releases/latest"
+	updateCheckTTL         = 24 * time.Hour
+	curlUpdateCommand      = "curl -fsSL https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.sh | sh"
+	brewUpdateCommand      = "brew upgrade emmlin"
+)
+
+type updateCache struct {
+	CheckedAt     time.Time `json:"checked_at"`
+	LatestVersion string    `json:"latest_version"`
+}
+
+func updateCachePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".config", "emmlin", "update-check.json")
+}
+
+func loadUpdateCache(path string) (updateCache, bool) {
+	if path == "" {
+		return updateCache{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return updateCache{}, false
+	}
+	var c updateCache
+	if json.Unmarshal(data, &c) != nil || c.LatestVersion == "" {
+		return updateCache{}, false
+	}
+	return c, true
+}
+
+func saveUpdateCache(path string, c updateCache) {
+	if path == "" {
+		return
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	_ = os.WriteFile(path, data, 0o600)
+}
+
+func parseSemver(raw string) ([3]int, bool) {
+	clean := strings.TrimSpace(strings.TrimPrefix(raw, "v"))
+	if idx := strings.IndexAny(clean, "-+"); idx >= 0 {
+		clean = clean[:idx]
+	}
+	parts := strings.Split(clean, ".")
+	if len(parts) != 3 {
+		return [3]int{}, false
+	}
+	var out [3]int
+	for i := 0; i < 3; i++ {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return [3]int{}, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+func isNewerVersion(latest, current string) bool {
+	l, okL := parseSemver(latest)
+	c, okC := parseSemver(current)
+	if !okL || !okC {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		if l[i] != c[i] {
+			return l[i] > c[i]
+		}
+	}
+	return false
+}
+
+func suggestedUpdateCommand() string {
+	if exe, err := os.Executable(); err == nil {
+		lower := strings.ToLower(exe)
+		if strings.Contains(lower, "homebrew") || strings.Contains(lower, "/cellar/") {
+			return brewUpdateCommand
+		}
+	}
+	return curlUpdateCommand
+}
+
+func fetchLatestReleaseVersion(ctx context.Context, url string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "emmlin-cli/"+Version)
+
+	client := &http.Client{Timeout: 2500 * time.Millisecond}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("release check returned %s", resp.Status)
+	}
+	var payload struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(payload.TagName), nil
+}
+
+// maybeNotifyUpdate checks at most once per 24h for a newer GitHub release and
+// prints a non-intrusive update hint to stderr. Never fails the calling command.
+func maybeNotifyUpdate() {
+	if os.Getenv("EMMLIN_NO_UPDATE_CHECK") == "1" {
+		return
+	}
+	if _, ok := parseSemver(Version); !ok {
+		// Skip automatic nag for local `dev` builds
+		return
+	}
+
+	cachePath := updateCachePath()
+	now := time.Now().UTC()
+	latest := ""
+
+	if cached, ok := loadUpdateCache(cachePath); ok && now.Sub(cached.CheckedAt) < updateCheckTTL {
+		latest = cached.LatestVersion
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		defer cancel()
+		tag, err := fetchLatestReleaseVersion(ctx, githubLatestReleaseURL)
+		if err != nil || tag == "" {
+			return
+		}
+		latest = tag
+		saveUpdateCache(cachePath, updateCache{CheckedAt: now, LatestVersion: latest})
+	}
+
+	if isNewerVersion(latest, Version) {
+		fmt.Fprintf(os.Stderr, "\nA newer version of emmlin is available: %s (current: %s)\n", latest, formatVersion(Version))
+		fmt.Fprintf(os.Stderr, "Update with:\n  %s\n", suggestedUpdateCommand())
+	}
+}
+
+func formatVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "dev" {
+		return "dev"
+	}
+	if strings.HasPrefix(v, "v") {
+		return v
+	}
+	return "v" + v
+}
+
+func runVersion() error {
+	fmt.Printf("emmlin %s\n", formatVersion(Version))
+	return nil
+}
+
+func runUpdate() error {
+	fmt.Printf("current version: %s\n", formatVersion(Version))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	latest, err := fetchLatestReleaseVersion(ctx, githubLatestReleaseURL)
+	if err != nil {
+		fmt.Printf("could not check latest release: %v\n", err)
+		fmt.Printf("\nTo update manually, run:\n  %s\n", suggestedUpdateCommand())
+		return nil
+	}
+	saveUpdateCache(updateCachePath(), updateCache{CheckedAt: time.Now().UTC(), LatestVersion: latest})
+	fmt.Printf("latest release:  %s\n", formatVersion(latest))
+	if isNewerVersion(latest, Version) || Version == "dev" {
+		fmt.Printf("\nUpdate with:\n  %s\n", suggestedUpdateCommand())
+	} else {
+		fmt.Println("emmlin is already up to date.")
+	}
+	return nil
+}
