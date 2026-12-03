@@ -57,7 +57,7 @@ curl -fsSL -o "${TMP_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
 curl -fsSL -o "${TMP_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
 
 echo "Verifying SHA256 checksum..."
-EXPECTED="$(grep "  ${ARCHIVE}$" "${TMP_DIR}/SHA256SUMS" | awk '{print $1}')"
+EXPECTED="$(awk -v f="${ARCHIVE}" '$2 == f { print $1; exit }' "${TMP_DIR}/SHA256SUMS")"
 if [ -z "$EXPECTED" ]; then
   echo "error: checksum entry for ${ARCHIVE} not found in SHA256SUMS" >&2
   exit 1
