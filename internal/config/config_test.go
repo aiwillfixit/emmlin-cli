@@ -5,6 +5,12 @@ import (
 	"testing"
 )
 
+func TestDefaultServerURLIsProduction(t *testing.T) {
+	if got := Default().ServerURL; got != "https://app.emmlin.com" {
+		t.Fatalf("expected default server https://app.emmlin.com, got %q", got)
+	}
+}
+
 func TestDefaultPathRespectsEmmlinConfigEnv(t *testing.T) {
 	custom := filepath.Join(t.TempDir(), "config.dev.yaml")
 	t.Setenv("EMMLIN_CONFIG", custom)

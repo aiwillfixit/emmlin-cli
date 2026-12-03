@@ -19,7 +19,7 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		ServerURL:    "http://localhost:8080",
+		ServerURL:    "https://app.emmlin.com",
 		APIToken:     "",
 		SCPath:       "sc",
 		SyncInterval: "2h",
