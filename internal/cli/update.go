@@ -96,14 +96,25 @@ func isNewerVersion(latest, current string) bool {
 	return false
 }
 
-func suggestedUpdateCommand() string {
-	if exe, err := os.Executable(); err == nil {
-		lower := strings.ToLower(exe)
-		if strings.Contains(lower, "homebrew") || strings.Contains(lower, "/cellar/") {
-			return brewUpdateCommand
-		}
+func updateCommandForExecutable(exePath string) string {
+	resolved := exePath
+	if real, err := filepath.EvalSymlinks(exePath); err == nil {
+		resolved = real
+	}
+	// Real Homebrew installs symlink /opt/homebrew/bin/emmlin -> .../Cellar/emmlin/<ver>/bin/emmlin.
+	// Direct install.sh binaries placed in /opt/homebrew/bin/emmlin do NOT resolve into Cellar.
+	if strings.Contains(strings.ToLower(resolved), "/cellar/") {
+		return brewUpdateCommand
 	}
 	return curlUpdateCommand
+}
+
+func suggestedUpdateCommand() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return curlUpdateCommand
+	}
+	return updateCommandForExecutable(exe)
 }
 
 func fetchLatestReleaseVersion(ctx context.Context, url string) (string, error) {

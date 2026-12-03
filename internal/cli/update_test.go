@@ -43,3 +43,12 @@ func TestFetchLatestReleaseVersion(t *testing.T) {
 		t.Fatalf("expected v0.2.1, got %q", got)
 	}
 }
+
+func TestUpdateCommandForExecutable(t *testing.T) {
+	if got := updateCommandForExecutable("/opt/homebrew/bin/emmlin"); got != curlUpdateCommand {
+		t.Fatalf("expected curl command for direct /opt/homebrew/bin install, got %q", got)
+	}
+	if got := updateCommandForExecutable("/opt/homebrew/Cellar/emmlin/0.1.1/bin/emmlin"); got != brewUpdateCommand {
+		t.Fatalf("expected brew command for Cellar install, got %q", got)
+	}
+}

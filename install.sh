@@ -3,6 +3,9 @@ set -eu
 
 REPO="aiwillfixit/emmlin-cli"
 BIN_NAME="emmlin"
+INSTALL_DIR="${EMMLIN_INSTALL_DIR:-${INSTALL_DIR:-${HOME}/.local/bin}}"
+NEEDS_SOURCE=false
+PROFILE=""
 
 need_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -57,16 +60,16 @@ curl -fsSL -o "${TMP_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
 curl -fsSL -o "${TMP_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
 
 echo "Verifying SHA256 checksum..."
-EXPECTED="$(awk -v f="${ARCHIVE}" '$2 == f { print $1; exit }' "${TMP_DIR}/SHA256SUMS")"
+EXPECTED="$(awk -v f="${ARCHIVE}" 'NF == 2 && $2 == f { print $1; exit }' "${TMP_DIR}/SHA256SUMS" | tr '[:upper:]' '[:lower:]')"
 if [ -z "$EXPECTED" ]; then
   echo "error: checksum entry for ${ARCHIVE} not found in SHA256SUMS" >&2
   exit 1
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
+  ACTUAL="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
 elif command -v shasum >/dev/null 2>&1; then
-  ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
+  ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
 else
   echo "error: neither sha256sum nor shasum found to verify checksum" >&2
   exit 1
@@ -81,37 +84,56 @@ fi
 
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
 
-INSTALL_DIR="${INSTALL_DIR:-}"
-if [ -z "$INSTALL_DIR" ]; then
-  if [ -d "/opt/homebrew/bin" ] && [ -w "/opt/homebrew/bin" ]; then
-    INSTALL_DIR="/opt/homebrew/bin"
-  elif [ -d "/usr/local/bin" ] && [ -w "/usr/local/bin" ]; then
-    INSTALL_DIR="/usr/local/bin"
-  elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
-    INSTALL_DIR="/usr/local/bin"
-  else
-    INSTALL_DIR="${HOME}/.local/bin"
-    mkdir -p "$INSTALL_DIR"
-  fi
-fi
-
+mkdir -p "$INSTALL_DIR"
 TARGET="${INSTALL_DIR}/${BIN_NAME}"
-if [ -w "$INSTALL_DIR" ]; then
-  install -m 0755 "${TMP_DIR}/${BIN_NAME}" "$TARGET"
-else
-  echo "Installing to ${TARGET} (requires sudo)..."
-  sudo mkdir -p "$INSTALL_DIR"
-  sudo install -m 0755 "${TMP_DIR}/${BIN_NAME}" "$TARGET"
-fi
+install -m 0755 "${TMP_DIR}/${BIN_NAME}" "$TARGET"
 
+setup_path() {
+  case ":${PATH}:" in
+    *":${INSTALL_DIR}:"*) return ;;
+  esac
+
+  SHELL_NAME="$(basename "${SHELL:-sh}")"
+  case "$SHELL_NAME" in
+    zsh)  PROFILE="${HOME}/.zshrc" ;;
+    bash)
+      if [ -f "${HOME}/.bashrc" ]; then
+        PROFILE="${HOME}/.bashrc"
+      else
+        PROFILE="${HOME}/.bash_profile"
+      fi
+      ;;
+    fish) PROFILE="${HOME}/.config/fish/config.fish" ;;
+    *)    PROFILE="${HOME}/.profile" ;;
+  esac
+
+  if [ "$SHELL_NAME" = "fish" ]; then
+    EXPORT_LINE="set -gx PATH \"${INSTALL_DIR}\" \$PATH"
+  else
+    EXPORT_LINE="export PATH=\"${INSTALL_DIR}:\$PATH\""
+  fi
+
+  if [ -f "$PROFILE" ] && awk -v dir="${INSTALL_DIR}" 'index($0, dir) > 0 { found=1; exit } END { exit !found }' "$PROFILE" 2>/dev/null; then
+    NEEDS_SOURCE=true
+    return
+  fi
+
+  mkdir -p "$(dirname "$PROFILE")"
+  printf '\n# Added by emmlin installer\n%s\n' "$EXPORT_LINE" >> "$PROFILE"
+  echo "Added ${INSTALL_DIR} to PATH in ${PROFILE}"
+  NEEDS_SOURCE=true
+}
+
+setup_path
+
+echo ""
 echo "Installed ${BIN_NAME} ${VERSION} to ${TARGET}"
 "$TARGET" version
-
-case ":${PATH}:" in
-  *":${INSTALL_DIR}:"*) ;;
-  *)
-    echo ""
-    echo "Note: ${INSTALL_DIR} is not in your PATH yet. Add this to your shell profile:"
-    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
-    ;;
-esac
+echo ""
+if [ "$NEEDS_SOURCE" = "true" ] && [ -n "$PROFILE" ]; then
+  echo "Run 'source ${PROFILE}' or open a new terminal, then:"
+fi
+echo "  sc login --local-read-only"
+echo "  emmlin login"
+echo "  emmlin sync"
+echo "  emmlin autostart install"
