@@ -64,3 +64,41 @@ func TestRenderSystemdUnits(t *testing.T) {
 		t.Fatalf("unexpected timer unit:\n%s", timer)
 	}
 }
+
+func TestRenderLiveAutostartUnits(t *testing.T) {
+	spec := agentSpec{
+		ExecPath: "/usr/local/bin/emmlin",
+		HomeDir:  "/Users/trader",
+		LogPath:  "/Users/trader/Library/Logs/emmlin-sync.log",
+		PathEnv:  "/opt/homebrew/bin:/usr/bin:/bin",
+		Interval: 2 * time.Hour,
+		Live:     true,
+	}
+
+	plist := renderLaunchdPlist(spec)
+	for _, want := range []string{
+		"<string>serve</string>",
+		"<string>--live</string>",
+		"<key>KeepAlive</key>",
+		"<true/>",
+	} {
+		if !strings.Contains(plist, want) {
+			t.Fatalf("live launchd plist missing %q:\n%s", want, plist)
+		}
+	}
+	if strings.Contains(plist, "StartInterval") {
+		t.Fatalf("live launchd plist must not set StartInterval:\n%s", plist)
+	}
+
+	svc := renderSystemdService(spec)
+	for _, want := range []string{
+		"Type=simple",
+		`ExecStart="/usr/local/bin/emmlin" serve --live --interval 2h0m0s`,
+		"Restart=always",
+		"WantedBy=default.target",
+	} {
+		if !strings.Contains(svc, want) {
+			t.Fatalf("live systemd unit missing %q:\n%s", want, svc)
+		}
+	}
+}

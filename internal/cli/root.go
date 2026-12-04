@@ -32,6 +32,8 @@ func Execute(args []string) error {
 		err = runStatus(args[1:])
 	case "sync":
 		err = runSync(args[1:])
+	case "candles":
+		err = runCandles(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "autostart":
@@ -54,8 +56,9 @@ Usage:
   emmlin init              Create local config manually
   emmlin status            Show sc session + last sync
   emmlin sync              Pull broker data and upload to server
-  emmlin serve             Run periodic sync daemon in foreground
-  emmlin autostart         Manage background periodic sync (launchd / systemd)
+  emmlin candles <ISIN>    Fetch and upload candlesticks for a single ISIN
+  emmlin serve [--live]    Run periodic sync daemon in foreground (optional --live remote trigger)
+  emmlin autostart         Manage background sync (scheduled timer or opt-in --live daemon)
   emmlin version           Show installed version
   emmlin update            Check for newer releases and show update command
   emmlin help              Show this help

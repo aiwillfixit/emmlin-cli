@@ -68,3 +68,20 @@ func New(timeout time.Duration) *http.Client {
 		},
 	}
 }
+
+// NewStream returns a hardened HTTP client for long-lived unidirectional SSE streams:
+// TLS 1.2+, redirects disabled, bounded header handshake, and no total request timeout.
+func NewStream() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{
+		Timeout:   0,
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}

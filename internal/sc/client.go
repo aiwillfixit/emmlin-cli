@@ -18,7 +18,9 @@ import (
 
 // Client wraps the official Scalable CLI binary (sc).
 type Client struct {
-	Path string
+	Path       string
+	OnProgress func(msg string)
+	progressMu sync.Mutex
 }
 
 func New(path string) *Client {
@@ -26,6 +28,16 @@ func New(path string) *Client {
 		path = "sc"
 	}
 	return &Client{Path: path}
+}
+
+func (c *Client) reportProgress(format string, args ...any) {
+	if c == nil || c.OnProgress == nil {
+		return
+	}
+	msg := fmt.Sprintf(format, args...)
+	c.progressMu.Lock()
+	c.OnProgress(msg)
+	c.progressMu.Unlock()
 }
 
 func (c *Client) runJSON(args ...string) (json.RawMessage, error) {
@@ -113,8 +125,15 @@ func (c *Client) PortfolioID() (string, error) {
 // BrokerIdentity resolves and locally SHA-256 hashes Scalable person & portfolio IDs.
 // Raw IDs and personalDetails (firstName/lastName) never leave the local machine.
 func (c *Client) BrokerIdentity() *BrokerIdentity {
+	id, _ := c.Identity()
+	return c.BrokerIdentityFrom(id)
+}
+
+// BrokerIdentityFrom builds a hashed BrokerIdentity using an already-fetched Identity
+// so callers do not invoke `sc whoami` twice in the same sync.
+func (c *Client) BrokerIdentityFrom(id Identity) *BrokerIdentity {
 	var personHash, portfolioHash string
-	if id, err := c.Identity(); err == nil && id.PersonID != "" {
+	if id.PersonID != "" {
 		personHash = hashIdentifier("person", id.PersonID)
 	}
 	if pid, err := c.PortfolioID(); err == nil && pid != "" {
@@ -373,8 +392,19 @@ func (c *Client) CandlesForTimeframes(byTimeframe map[string][]string) (json.Raw
 	cache := loadCandleCache()
 	results := make([]json.RawMessage, len(jobs))
 	dirty := false
-	liveFetches := 0
 
+	plannedFetches := 0
+	for _, j := range jobs {
+		key := candleCacheKey(j.isin, j.timeframe)
+		if _, ok := freshCandleEntryFor(cache, key, j.ttl, now); !ok {
+			plannedFetches++
+			if plannedFetches >= maxCandleFetchesPerSync {
+				break
+			}
+		}
+	}
+
+	liveFetches := 0
 	for i, j := range jobs {
 		key := candleCacheKey(j.isin, j.timeframe)
 		if cached, ok := freshCandleEntryFor(cache, key, j.ttl, now); ok {
@@ -385,12 +415,17 @@ func (c *Client) CandlesForTimeframes(byTimeframe map[string][]string) (json.Raw
 			continue
 		}
 		liveFetches++
+		if plannedFetches > 0 {
+			pct := (liveFetches * 100) / plannedFetches
+			c.reportProgress("Fetching candlesticks (%d/%d · %d%% · %s)…", liveFetches, plannedFetches, pct, j.isin)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		raw, err := c.runJSONContext(ctx, "broker", "candlesticks", "--isin", j.isin, "--timeframe", j.timeframe)
 		cancel()
 		if err != nil {
 			// Immediately stop remaining candle fetches if Scalable rate-limits us
 			if strings.Contains(strings.ToUpper(err.Error()), "RATE_LIMITED") {
+				c.reportProgress("Broker rate limit reached — pausing remaining candlestick refreshes")
 				break
 			}
 			time.Sleep(250 * time.Millisecond)
@@ -647,6 +682,7 @@ func (c *Client) allTransactions() ([]map[string]any, []map[string]any, error) {
 		}
 		items = append(items, env.Data.Result.Items...)
 		cryptoItems = append(cryptoItems, env.Data.Result.Crypto.Items...)
+		c.reportProgress("Fetching transactions (page %d · %d items)…", page+1, len(items)+len(cryptoItems))
 		next := env.Data.Result.Cursor
 		nextCrypto := env.Data.Result.Crypto.Cursor
 		if next == "" && nextCrypto == "" {
@@ -706,6 +742,8 @@ func (c *Client) attachOrderFees(items []map[string]any) {
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	totalMissing := len(missing)
+	completed := 0
 	for _, item := range missing {
 		wg.Add(1)
 		go func(item map[string]any) {
@@ -716,6 +754,11 @@ func (c *Client) attachOrderFees(items []map[string]any) {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			raw, err := c.runJSONContext(ctx, "broker", "transaction", "details", "--transaction-id", id)
+			mu.Lock()
+			completed++
+			done := completed
+			mu.Unlock()
+			c.reportProgress("Fetching order fees (%d/%d · %d%%)…", done, totalMissing, (done*100)/totalMissing)
 			if err != nil {
 				return
 			}

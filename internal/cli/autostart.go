@@ -31,6 +31,7 @@ type agentSpec struct {
 	LogPath  string
 	PathEnv  string
 	Interval time.Duration
+	Live     bool
 }
 
 func runAutostart(args []string) error {
@@ -59,12 +60,13 @@ func runAutostart(args []string) error {
 
 func printAutostartHelp() {
 	fmt.Println(strings.TrimSpace(`
-emmlin autostart — manage background periodic sync (launchd on macOS, systemd on Linux)
+emmlin autostart — manage background sync (launchd on macOS, systemd on Linux)
 
 Usage:
-  emmlin autostart install [--interval 2h]   Install & start periodic background sync
-  emmlin autostart status                    Show background sync status & log path
-  emmlin autostart uninstall                 Stop & remove background sync
+  emmlin autostart install [--interval 2h]          Install scheduled one-shot sync (default, no persistent connection)
+  emmlin autostart install --live [--interval 2h]   Opt-in live daemon (keeps outbound SSE stream for remote "Sync now")
+  emmlin autostart status                           Show background sync mode, status & log path
+  emmlin autostart uninstall                        Stop & remove background sync
 `))
 }
 
@@ -124,6 +126,50 @@ func renderLaunchdPlist(spec agentSpec) string {
 	if secs < int(autostartMinPeriod.Seconds()) {
 		secs = int(autostartMinPeriod.Seconds())
 	}
+	if spec.Live {
+		return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>%s</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>%s</string>
+		<string>serve</string>
+		<string>--live</string>
+		<string>--interval</string>
+		<string>%s</string>
+	</array>
+	<key>KeepAlive</key>
+	<true/>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>%s</string>
+		<key>PATH</key>
+		<string>%s</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>%s</string>
+	<key>StandardErrorPath</key>
+	<string>%s</string>
+</dict>
+</plist>
+`,
+			xmlEscape(launchdLabel),
+			xmlEscape(spec.ExecPath),
+			xmlEscape(spec.Interval.String()),
+			xmlEscape(spec.HomeDir),
+			xmlEscape(spec.PathEnv),
+			xmlEscape(spec.LogPath),
+			xmlEscape(spec.LogPath),
+		)
+	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -164,6 +210,24 @@ func renderLaunchdPlist(spec agentSpec) string {
 }
 
 func renderSystemdService(spec agentSpec) string {
+	if spec.Live {
+		return fmt.Sprintf(`[Unit]
+Description=Emmlin Read-Only Portfolio Sync (Live Opt-In Daemon)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%q serve --live --interval %s
+Restart=always
+RestartSec=10
+Environment="HOME=%s"
+Environment="PATH=%s"
+
+[Install]
+WantedBy=default.target
+`, spec.ExecPath, spec.Interval.String(), spec.HomeDir, spec.PathEnv)
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Emmlin Read-Only Portfolio Sync
 After=network-online.target
@@ -223,6 +287,7 @@ func resolveExecutablePath() (string, error) {
 func runAutostartInstall(args []string) error {
 	fs := flag.NewFlagSet("autostart install", flag.ContinueOnError)
 	intervalFlag := fs.String("interval", "", "Sync interval (e.g. 2h, 4h; min 30m)")
+	liveFlag := fs.Bool("live", false, "Opt-in: run persistent daemon with outbound SSE stream for remote 'Sync now'")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -264,6 +329,7 @@ func runAutostartInstall(args []string) error {
 		LogPath:  launchdLogPath(homeDir),
 		PathEnv:  buildAgentPath(cfg.SCPath, homeDir),
 		Interval: interval,
+		Live:     *liveFlag,
 	}
 
 	switch runtime.GOOS {
@@ -311,9 +377,14 @@ func installLaunchd(spec agentSpec) error {
 		}
 	}
 
+	modeLabel := "scheduled (one-shot timer, no persistent connection)"
+	if spec.Live {
+		modeLabel = "live (opt-in daemon with outbound SSE stream for remote 'Sync now')"
+	}
 	fmt.Printf("autostart installed (macOS launchd)\n")
+	fmt.Printf("  mode:     %s\n", modeLabel)
 	fmt.Printf("  plist:    %s\n", plistPath)
-	fmt.Printf("  interval: every %s (catches up automatically after sleep)\n", spec.Interval)
+	fmt.Printf("  interval: every %s\n", spec.Interval)
 	fmt.Printf("  log:      %s\n", spec.LogPath)
 	return nil
 }
@@ -326,6 +397,27 @@ func installSystemd(spec agentSpec) error {
 	if err := os.WriteFile(servicePath, []byte(renderSystemdService(spec)), 0o644); err != nil {
 		return err
 	}
+
+	if spec.Live {
+		// Switching to live daemon: disable and remove any previous timer unit
+		_ = exec.Command("systemctl", "--user", "disable", "--now", systemdUnitBase+".timer").Run()
+		_ = os.Remove(timerPath)
+		if out, err := exec.Command("systemctl", "--user", "daemon-reload").CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl daemon-reload failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		if out, err := exec.Command("systemctl", "--user", "enable", "--now", systemdUnitBase+".service").CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl enable service failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		fmt.Printf("autostart installed (Linux systemd --user)\n")
+		fmt.Printf("  mode:     live (opt-in daemon with outbound SSE stream for remote 'Sync now')\n")
+		fmt.Printf("  service:  %s\n", servicePath)
+		fmt.Printf("  interval: every %s\n", spec.Interval)
+		fmt.Printf("  logs:     journalctl --user -u %s.service\n", systemdUnitBase)
+		return nil
+	}
+
+	// Scheduled one-shot mode: disable any previous persistent service enablement
+	_ = exec.Command("systemctl", "--user", "disable", "--now", systemdUnitBase+".service").Run()
 	if err := os.WriteFile(timerPath, []byte(renderSystemdTimer(spec)), 0o644); err != nil {
 		return err
 	}
@@ -337,6 +429,7 @@ func installSystemd(spec agentSpec) error {
 	}
 
 	fmt.Printf("autostart installed (Linux systemd --user)\n")
+	fmt.Printf("  mode:     scheduled (one-shot timer, no persistent connection)\n")
 	fmt.Printf("  timer:    %s\n", timerPath)
 	fmt.Printf("  interval: every %s (Persistent=true catches up after sleep)\n", spec.Interval)
 	fmt.Printf("  logs:     journalctl --user -u %s.service\n", systemdUnitBase)
@@ -362,6 +455,7 @@ func runAutostartUninstall() error {
 	case "linux":
 		servicePath, timerPath := systemdUnitPaths(homeDir)
 		_ = exec.Command("systemctl", "--user", "disable", "--now", systemdUnitBase+".timer").Run()
+		_ = exec.Command("systemctl", "--user", "disable", "--now", systemdUnitBase+".service").Run()
 		_ = os.Remove(timerPath)
 		_ = os.Remove(servicePath)
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
@@ -370,6 +464,13 @@ func runAutostartUninstall() error {
 	default:
 		return fmt.Errorf("autostart is currently supported on macOS and Linux (got %s)", runtime.GOOS)
 	}
+}
+
+func detectInstalledMode(unitContent string) string {
+	if strings.Contains(unitContent, "--live") {
+		return "live (outbound SSE stream for remote 'Sync now')"
+	}
+	return "scheduled (one-shot timer, no persistent connection)"
 }
 
 func runAutostartStatus() error {
@@ -383,26 +484,42 @@ func runAutostartStatus() error {
 	switch runtime.GOOS {
 	case "darwin":
 		plistPath := launchdPlistPath(homeDir)
-		_, statErr := os.Stat(plistPath)
-		installed := statErr == nil
+		raw, readErr := os.ReadFile(plistPath)
+		installed := readErr == nil
 		domain := "gui/" + strconv.Itoa(os.Getuid()) + "/" + launchdLabel
 		loaded := exec.Command("launchctl", "print", domain).Run() == nil
 
 		fmt.Printf("autostart:  macOS launchd (%s)\n", launchdLabel)
 		fmt.Printf("installed:  %v\n", installed)
+		if installed {
+			fmt.Printf("mode:       %s\n", detectInstalledMode(string(raw)))
+		}
 		fmt.Printf("loaded:     %v\n", loaded)
 		fmt.Printf("plist:      %s\n", plistPath)
 		fmt.Printf("log:        %s\n", launchdLogPath(homeDir))
 	case "linux":
-		_, timerPath := systemdUnitPaths(homeDir)
-		_, statErr := os.Stat(timerPath)
-		installed := statErr == nil
-		active := exec.Command("systemctl", "--user", "is-active", "--quiet", systemdUnitBase+".timer").Run() == nil
+		servicePath, timerPath := systemdUnitPaths(homeDir)
+		rawSvc, svcErr := os.ReadFile(servicePath)
+		_, timerErr := os.Stat(timerPath)
+		isLive := svcErr == nil && strings.Contains(string(rawSvc), "--live")
+		installed := svcErr == nil && (isLive || timerErr == nil)
+		unitToCheck := systemdUnitBase + ".timer"
+		if isLive {
+			unitToCheck = systemdUnitBase + ".service"
+		}
+		active := exec.Command("systemctl", "--user", "is-active", "--quiet", unitToCheck).Run() == nil
 
-		fmt.Printf("autostart:  Linux systemd --user (%s.timer)\n", systemdUnitBase)
+		fmt.Printf("autostart:  Linux systemd --user (%s)\n", unitToCheck)
 		fmt.Printf("installed:  %v\n", installed)
+		if installed {
+			fmt.Printf("mode:       %s\n", detectInstalledMode(string(rawSvc)))
+		}
 		fmt.Printf("active:     %v\n", active)
-		fmt.Printf("timer:      %s\n", timerPath)
+		if isLive {
+			fmt.Printf("service:    %s\n", servicePath)
+		} else {
+			fmt.Printf("timer:      %s\n", timerPath)
+		}
 	default:
 		fmt.Printf("autostart:  unsupported OS (%s)\n", runtime.GOOS)
 	}

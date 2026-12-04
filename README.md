@@ -74,7 +74,7 @@ emmlin sync
 ```
 
 ### 4. Enable automatic background sync (recommended)
-Runs every **2 hours** via macOS `launchd` or Linux `systemd --user` (0 MB RAM between runs, automatically catches up after laptop sleep, conservative rate-limit pacing):
+Runs every **2 hours** via macOS `launchd` or Linux `systemd --user` (0 MB RAM between runs, no persistent connection, automatically catches up after laptop sleep, conservative rate-limit pacing):
 
 ```bash
 emmlin autostart install
@@ -86,17 +86,36 @@ To remove background sync later:
 emmlin autostart uninstall
 ```
 
+## Sync Modes: Scheduled (Default) vs. Live (`--live`) — Pros & Cons
+
+`emmlin` supports two background sync modes. **Scheduled mode is the default**; **Live mode is strictly opt-in**.
+
+| | Scheduled Mode *(Default)* | Live Mode *(Opt-in: `--live`)* |
+| :--- | :--- | :--- |
+| **Setup** | `emmlin autostart install` | `emmlin autostart install --live` *(or `emmlin serve --live`)* |
+| **How it works** | OS timer (`launchd` / `systemd`) runs `emmlin sync` every 2 hours and exits immediately | Keeps a lightweight background process with a unidirectional outbound HTTPS SSE stream (`GET /v1/sync/events`) |
+| **Idle RAM / CPU** | **0 MB RAM / 0% CPU** between runs | ~10–15 MB RAM / ~0% CPU |
+| **Open connection** | **None** (short HTTPS POST once every 2h) | 1 outbound HTTPS stream (auto-reconnects with backoff) |
+| **Remote "Sync now" button in web UI** | No (run `emmlin sync` locally when needed) | **Yes** — trigger a sync from the Emmlin web dashboard (even on mobile while your computer is awake) |
+| **Security guarantees** | Strict one-way push; server can never reach your machine | Still **100% read-only** & outbound-only (no open ports). The CLI hard-codes `readSyncEventStream` in `internal/cli/serve.go` to react **exclusively** to `event: sync_now` and `event: fetch_candles` (strictly validated 12-char alphanumeric ISIN only) — all other events/payloads are ignored, and a **5-minute client & server cooldown** protects Scalable rate limits |
+
+### Which mode should you pick?
+- **Choose Scheduled Mode (default)** if you prefer zero background processes, zero persistent network connections, and the simplest zero-trust posture.
+- **Choose Live Mode (`--live`)** if you trade actively and want to click **"Sync now"** in the Emmlin web app right after executing an order without opening a terminal. You can switch back to scheduled mode anytime by re-running `emmlin autostart install` (without `--live`).
+
 ## Commands
 
 | Command | Description |
 | :--- | :--- |
 | `emmlin login [--server URL]` | Link this device to your Emmlin account via browser approval |
 | `emmlin sync` | Run a single read-only sync and upload to Emmlin |
+| `emmlin candles <ISIN>` | Fetch and upload read-only candlesticks for a single ISIN (e.g. a previously sold stock) |
 | `emmlin status` | Show local config, `sc` read-only session status, and last sync |
-| `emmlin autostart install [--interval 2h]` | Install periodic background sync (`launchd` / `systemd --user`) |
-| `emmlin autostart status` | Inspect background sync status and log path |
+| `emmlin autostart install [--interval 2h]` | Install scheduled one-shot background sync (default, no persistent connection) |
+| `emmlin autostart install --live [--interval 2h]` | Opt-in: install live daemon with outbound SSE stream for remote "Sync now" |
+| `emmlin autostart status` | Inspect background sync mode, status, and log path |
 | `emmlin autostart uninstall` | Stop and remove background sync |
-| `emmlin serve` | Run periodic sync loop in the foreground (for Docker / headless setups) |
+| `emmlin serve [--live] [--interval 2h]` | Run periodic sync in the foreground (add `--live` for remote trigger stream) |
 | `emmlin version` | Show installed version |
 | `emmlin update` | Check for newer releases and print the update command |
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aiwillfixit/emmlin-cli/internal/config"
@@ -17,6 +18,19 @@ type Result struct {
 	Transactions int
 	Uploaded     bool
 }
+
+// Reporter receives live step progress during a sync run.
+type Reporter interface {
+	Update(msg string)
+	Done(msg string)
+	Fail(msg string)
+}
+
+type noopReporter struct{}
+
+func (noopReporter) Update(string) {}
+func (noopReporter) Done(string)   {}
+func (noopReporter) Fail(string)   {}
 
 type payload struct {
 	SyncedAt       time.Time          `json:"synced_at"`
@@ -33,23 +47,56 @@ type payload struct {
 }
 
 func Run(cfg config.Config, client *sc.Client) (Result, error) {
+	return RunWithProgress(cfg, client, nil)
+}
+
+func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result, error) {
 	var result Result
+	if rep == nil {
+		rep = noopReporter{}
+	}
+	prevProgress := client.OnProgress
+	client.OnProgress = rep.Update
+	defer func() {
+		client.OnProgress = prevProgress
+	}()
 
-	brokerID := client.BrokerIdentity()
+	rep.Update("Checking Scalable CLI (sc) session…")
+	ident, identErr := client.Identity()
+	if identErr != nil {
+		rep.Fail(fmt.Sprintf("Scalable CLI (sc) session unavailable: %v", identErr))
+		return result, identErr
+	}
+	modeTag := ""
+	if ident.LocalReadOnly != nil && *ident.LocalReadOnly {
+		modeTag = " · local read-only"
+	} else if ident.LocalReadOnly != nil {
+		modeTag = " · warning: not in --local-read-only mode"
+	}
+	brokerID := client.BrokerIdentityFrom(ident)
+	rep.Done(fmt.Sprintf("Scalable CLI (sc) ready (%s%s)", ident.Label, modeTag))
 
+	rep.Update("Fetching overview, cash & holdings…")
 	overview, err := client.Overview()
 	if err != nil {
+		rep.Fail("Fetching overview failed")
 		return result, err
 	}
 	cash, err := client.CashBreakdown()
 	if err != nil {
+		rep.Fail("Fetching cash breakdown failed")
 		return result, err
 	}
 	holdings, err := client.Holdings()
 	if err != nil {
+		rep.Fail("Fetching holdings failed")
 		return result, err
 	}
-	// These three are small. Fetch them before the order-detail burst, which can hit the broker rate limit.
+	result.Holdings = countArray(holdings, "holdings", "data")
+	rep.Done(fmt.Sprintf("Portfolio loaded (%d holdings)", result.Holdings))
+
+	// These are small. Fetch them before the order-detail burst, which can hit the broker rate limit.
+	rep.Update("Fetching portfolio chart, overnight, savings plans & watchlist…")
 	chart, chartErr := client.PortfolioChart("max")
 	if chartErr != nil {
 		chart = nil
@@ -66,14 +113,21 @@ func Run(cfg config.Config, client *sc.Client) (Result, error) {
 	if watchlistErr != nil {
 		watchlist = nil
 	}
+	watchlistIsins := sc.WatchlistISINs(watchlist)
+	rep.Done(fmt.Sprintf("History, overnight, savings plans & watchlist loaded (%d watchlist)", len(watchlistIsins)))
+
 	// Fetch transactions before optional candlestick refreshes so a broker rate limit on candles
 	// can never abort the core portfolio sync.
+	rep.Update("Fetching transactions…")
 	txs, err := client.Transactions()
 	if err != nil {
+		rep.Fail("Fetching transactions failed")
 		return result, err
 	}
+	result.Transactions = countArray(txs, "transactions", "data")
+	rep.Done(fmt.Sprintf("Transactions loaded (%d items)", result.Transactions))
+
 	holdingIsins := sc.HoldingISINs(holdings)
-	watchlistIsins := sc.WatchlistISINs(watchlist)
 	isins := mergeUniqueISINs(holdingIsins, watchlistIsins)
 	byTimeframe := map[string][]string{
 		"three_months": isins,
@@ -81,6 +135,7 @@ func Run(cfg config.Config, client *sc.Client) (Result, error) {
 		"max":          isins,
 	}
 	if cfg.ServerURL != "" && cfg.APIToken != "" && len(isins) > 0 {
+		rep.Update(fmt.Sprintf("Checking needed candlesticks for %d instruments…", len(isins)))
 		for _, tf := range []string{"three_months", "one_year", "max"} {
 			includeBench := tf == "one_year" || tf == "max"
 			if remoteNeeded, ok := fetchNeededCandles(cfg, isins, tf, includeBench); ok {
@@ -88,13 +143,19 @@ func Run(cfg config.Config, client *sc.Client) (Result, error) {
 			}
 		}
 	}
+	totalNeeded := len(byTimeframe["three_months"]) + len(byTimeframe["one_year"]) + len(byTimeframe["max"])
+	if totalNeeded > 0 {
+		rep.Update(fmt.Sprintf("Fetching candlesticks (%d series needed)…", totalNeeded))
+	}
 	candles, candlesErr := client.CandlesForTimeframes(byTimeframe)
 	if candlesErr != nil {
 		candles = nil
 	}
-
-	result.Holdings = countArray(holdings, "holdings", "data")
-	result.Transactions = countArray(txs, "transactions", "data")
+	if totalNeeded == 0 {
+		rep.Done("Candlesticks up to date (server cache fresh)")
+	} else {
+		rep.Done(fmt.Sprintf("Candlesticks ready (%d series checked)", totalNeeded))
+	}
 
 	body := payload{
 		SyncedAt:       time.Now().UTC(),
@@ -112,13 +173,18 @@ func Run(cfg config.Config, client *sc.Client) (Result, error) {
 
 	if cfg.ServerURL == "" || cfg.APIToken == "" {
 		// Local dry-run: sc worked, nothing uploaded yet.
+		rep.Done("Dry-run complete (no server_url/api_token configured)")
 		return result, nil
 	}
 
+	rep.Update(fmt.Sprintf("Uploading snapshot to %s…", cfg.ServerURL))
+	uploadStart := time.Now()
 	if err := upload(cfg, body); err != nil {
+		rep.Fail(fmt.Sprintf("Upload to %s failed", cfg.ServerURL))
 		return result, err
 	}
 	result.Uploaded = true
+	rep.Done(fmt.Sprintf("Uploaded to %s (%.1fs)", cfg.ServerURL, time.Since(uploadStart).Seconds()))
 	return result, nil
 }
 
@@ -204,6 +270,80 @@ func upload(cfg config.Config, body payload) error {
 		return fmt.Errorf("server returned %s", resp.Status)
 	}
 	return nil
+}
+
+// IsValidISIN checks standard 12-character alphanumeric ISIN syntax (e.g. US31188V1008).
+func IsValidISIN(raw string) (string, bool) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if len(s) != 12 {
+		return "", false
+	}
+	for i := 0; i < 12; i++ {
+		c := s[i]
+		isUpper := c >= 'A' && c <= 'Z'
+		isDigit := c >= '0' && c <= '9'
+		if i < 2 && !isUpper {
+			return "", false
+		}
+		if !isUpper && !isDigit {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+// FetchCandlesForISIN fetches read-only broker candlesticks (three_months, one_year, max)
+// for a single ISIN (e.g. a previously sold stock) and uploads them to POST /v1/sync/candles.
+func FetchCandlesForISIN(cfg config.Config, client *sc.Client, rawISIN string) (int, error) {
+	isin, ok := IsValidISIN(rawISIN)
+	if !ok {
+		return 0, fmt.Errorf("invalid ISIN %q (expected 12-character ISIN like US31188V1008)", rawISIN)
+	}
+	byTimeframe := map[string][]string{
+		"three_months": {isin},
+		"one_year":     {isin},
+		"max":          {isin},
+	}
+	candles, err := client.CandlesForTimeframes(byTimeframe)
+	if err != nil {
+		return 0, err
+	}
+	if len(candles) == 0 {
+		return 0, fmt.Errorf("no candlesticks returned by Scalable for %s", isin)
+	}
+	if cfg.ServerURL == "" || cfg.APIToken == "" {
+		return 0, fmt.Errorf("server_url and api_token are required in config (run `emmlin login` first)")
+	}
+	baseURL, err := httpclient.ValidateServerURL(cfg.ServerURL)
+	if err != nil {
+		return 0, err
+	}
+	body, err := json.Marshal(struct {
+		Candlesticks json.RawMessage `json:"candlesticks"`
+	}{Candlesticks: candles})
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/sync/candles", bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
+
+	resp, err := httpclient.New(30 * time.Second).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("server returned %s", resp.Status)
+	}
+	var out struct {
+		Stored int `json:"stored"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out.Stored, nil
 }
 
 func countArray(raw json.RawMessage, _ ...string) int {
