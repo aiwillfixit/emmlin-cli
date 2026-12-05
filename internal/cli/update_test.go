@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestIsNewerVersion(t *testing.T) {
@@ -50,5 +51,16 @@ func TestUpdateCommandForExecutable(t *testing.T) {
 	}
 	if got := updateCommandForExecutable("/opt/homebrew/Cellar/emmlin/0.1.1/bin/emmlin"); got != brewUpdateCommand {
 		t.Fatalf("expected brew command for Cellar install, got %q", got)
+	}
+}
+
+func TestIsUpdateCacheFresh(t *testing.T) {
+	now := time.Now().UTC()
+	tenMinsAgo := updateCache{CheckedAt: now.Add(-10 * time.Minute), LatestVersion: "v0.2.0"}
+	if isUpdateCacheFresh(tenMinsAgo, now, diagnosticUpdateCheckTTL) {
+		t.Fatalf("expected 10m-old cache to be stale for diagnostic 5m TTL")
+	}
+	if !isUpdateCacheFresh(tenMinsAgo, now, updateCheckTTL) {
+		t.Fatalf("expected 10m-old cache to remain fresh for 24h TTL")
 	}
 }

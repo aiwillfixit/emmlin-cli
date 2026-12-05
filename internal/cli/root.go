@@ -20,7 +20,7 @@ func Execute(args []string) error {
 		return nil
 	case "version", "-v", "--version":
 		err = runVersion()
-		maybeNotifyUpdate()
+		maybeNotifyUpdateWithTTL(diagnosticUpdateCheckTTL)
 		return err
 	case "update":
 		return runUpdate()
@@ -30,6 +30,10 @@ func Execute(args []string) error {
 		err = runLogin(args[1:])
 	case "status":
 		err = runStatus(args[1:])
+		if err == nil {
+			maybeNotifyUpdateWithTTL(diagnosticUpdateCheckTTL)
+		}
+		return err
 	case "sync":
 		err = runSync(args[1:])
 	case "candles":
