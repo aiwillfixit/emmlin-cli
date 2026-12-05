@@ -3,6 +3,7 @@ package syncer
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,69 @@ import (
 	"github.com/aiwillfixit/emmlin-cli/internal/httpclient"
 	"github.com/aiwillfixit/emmlin-cli/internal/sc"
 )
+
+// ErrServerTokenInvalid indicates the configured Emmlin api_token was rejected (401/403).
+var ErrServerTokenInvalid = errors.New("emmlin api_token invalid or revoked")
+
+// ServerSession summarizes the authenticated Emmlin account returned by GET /v1/auth/session.
+type ServerSession struct {
+	Authenticated bool
+	DisplayName   string
+	AppVersion    string
+}
+
+// VerifyServerToken checks GET /v1/auth/session with the configured api_token before
+// spending Scalable API calls.
+func VerifyServerToken(cfg config.Config) (ServerSession, error) {
+	baseURL, err := httpclient.ValidateServerURL(cfg.ServerURL)
+	if err != nil {
+		return ServerSession{}, err
+	}
+	if strings.TrimSpace(cfg.APIToken) == "" {
+		return ServerSession{}, fmt.Errorf("%w: no api_token configured (run `emmlin login`)", ErrServerTokenInvalid)
+	}
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/auth/session", nil)
+	if err != nil {
+		return ServerSession{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
+
+	resp, err := httpclient.New(10 * time.Second).Do(req)
+	if err != nil {
+		return ServerSession{}, fmt.Errorf("cannot reach %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return ServerSession{}, fmt.Errorf(
+			"%w (%s) — run `emmlin login` to link this device again",
+			ErrServerTokenInvalid,
+			resp.Status,
+		)
+	}
+	if resp.StatusCode >= 300 {
+		return ServerSession{}, fmt.Errorf("server returned %s on /v1/auth/session", resp.Status)
+	}
+
+	var parsed struct {
+		Authenticated bool   `json:"authenticated"`
+		AppVersion    string `json:"app_version"`
+		User          struct {
+			DisplayName string `json:"display_name"`
+		} `json:"user"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return ServerSession{}, fmt.Errorf("invalid session response from %s: %w", baseURL, err)
+	}
+	if !parsed.Authenticated {
+		return ServerSession{}, fmt.Errorf("%w — run `emmlin login` to link this device again", ErrServerTokenInvalid)
+	}
+	return ServerSession{
+		Authenticated: true,
+		DisplayName:   strings.TrimSpace(parsed.User.DisplayName),
+		AppVersion:    strings.TrimSpace(parsed.AppVersion),
+	}, nil
+}
 
 type Result struct {
 	Holdings     int
@@ -61,10 +125,32 @@ func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result
 		client.OnProgress = prevProgress
 	}()
 
+	// Pre-flight check: verify Emmlin API token before spending Scalable API calls
+	if strings.TrimSpace(cfg.ServerURL) != "" && strings.TrimSpace(cfg.APIToken) != "" {
+		rep.Update(fmt.Sprintf("Verifying Emmlin token with %s…", cfg.ServerURL))
+		if _, err := VerifyServerToken(cfg); err != nil {
+			if errors.Is(err, ErrServerTokenInvalid) {
+				rep.Fail("Emmlin API token invalid or revoked — run `emmlin login`")
+			} else {
+				rep.Fail(fmt.Sprintf("Cannot reach %s", cfg.ServerURL))
+			}
+			return result, err
+		}
+	}
+
 	rep.Update("Checking Scalable CLI (sc) session…")
 	ident, identErr := client.Identity()
 	if identErr != nil {
-		rep.Fail(fmt.Sprintf("Scalable CLI (sc) session unavailable: %v", identErr))
+		switch {
+		case errors.Is(identErr, sc.ErrBinaryNotFound):
+			rep.Fail("Scalable CLI (sc) not found — install `sc` or set `sc_path` in config.yaml")
+		case errors.Is(identErr, sc.ErrMacLocked):
+			rep.Fail("Mac is locked (Secure Enclave unavailable) — unlock your Mac and retry")
+		case errors.Is(identErr, sc.ErrNotLoggedIn):
+			rep.Fail("Scalable CLI (sc) not logged in — run `sc login --local-read-only`")
+		default:
+			rep.Fail(fmt.Sprintf("Scalable CLI (sc) session unavailable: %v", identErr))
+		}
 		return result, identErr
 	}
 	modeTag := ""
@@ -266,6 +352,9 @@ func upload(cfg config.Config, body payload) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("%w (%s) — run `emmlin login` to link this device again", ErrServerTokenInvalid, resp.Status)
+	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("server returned %s", resp.Status)
 	}
