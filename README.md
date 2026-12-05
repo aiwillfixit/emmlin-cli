@@ -22,6 +22,16 @@ Strictly **read-only**, open-source companion agent for [Emmlin](https://app.emm
 - **Hashed device/portfolio binding only:** To prevent accidental portfolio mix-ups, `emmlin-cli` computes a one-way local SHA-256 hash of the opaque portfolio/person ID before uploading — raw IDs never leave your device.
 - **Revocable per-device sync tokens:** Stored locally with `0600` permissions in `~/.config/emmlin/config.yaml`. HTTP redirects are disabled so bearer tokens cannot leak to other hosts.
 
+### Staying Completely Anonymous (Alias & Disposable Emails)
+
+Emmlin uses **passwordless sign-up** on [app.emmlin.com](https://app.emmlin.com) (a 6-digit one-time email code, then device pairing via `emmlin login` — the CLI alone cannot create an account without browser approval). No real name, password, or personal details are required.
+
+If you want maximum anonymity:
+- **Recommended — persistent email alias:** Sign in with an anonymous relay/alias address (e.g. Apple *Hide My Email*, SimpleLogin, Proton Pass, Addy.io, or a dedicated pseudonymous inbox). Your real email address never touches Emmlin, while you keep permanent access.
+- **Disposable emails work, with two caveats:** Disposable email domains are **not blocked** — any inbox that can receive the 6-digit OTP code works. However:
+  1. Web sessions expire after **30 days** (or when switching browsers/devices), after which you need a new OTP sent to that exact email address to log back in or delete your account.
+  2. On your first `emmlin sync`, your Scalable portfolio's one-way hash is bound to that Emmlin account to prevent duplicate accounts — so you cannot simply re-link the same portfolio to a second disposable account without deleting the first one.
+
 ## Audit It Yourself — or Ask Your Own AI
 
 You don't have to take our word for it. The entire CLI is intentionally small (~1,500 lines of plain Go with a single external dependency for YAML parsing) so **anyone can verify it in seconds** — manually or with your own AI assistant (ChatGPT, Claude, Gemini, Cursor, Copilot, etc.):
