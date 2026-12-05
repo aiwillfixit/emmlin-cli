@@ -16,10 +16,11 @@ import (
 var Version = "dev"
 
 const (
-	githubLatestReleaseURL = "https://api.github.com/repos/aiwillfixit/emmlin-cli/releases/latest"
-	updateCheckTTL         = 24 * time.Hour
-	curlUpdateCommand      = "curl -fsSL https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.sh | sh"
-	brewUpdateCommand      = "brew upgrade emmlin"
+	githubLatestReleaseURL   = "https://api.github.com/repos/aiwillfixit/emmlin-cli/releases/latest"
+	updateCheckTTL           = 24 * time.Hour
+	diagnosticUpdateCheckTTL = 5 * time.Minute
+	curlUpdateCommand        = "curl -fsSL https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.sh | sh"
+	brewUpdateCommand        = "brew upgrade emmlin"
 )
 
 type updateCache struct {
@@ -146,6 +147,17 @@ func fetchLatestReleaseVersion(ctx context.Context, url string) (string, error) 
 // maybeNotifyUpdate checks at most once per 24h for a newer GitHub release and
 // prints a non-intrusive update hint to stderr. Never fails the calling command.
 func maybeNotifyUpdate() {
+	maybeNotifyUpdateWithTTL(updateCheckTTL)
+}
+
+func isUpdateCacheFresh(cached updateCache, now time.Time, ttl time.Duration) bool {
+	if cached.LatestVersion == "" || ttl <= 0 {
+		return false
+	}
+	return now.Sub(cached.CheckedAt) < ttl
+}
+
+func maybeNotifyUpdateWithTTL(ttl time.Duration) {
 	if os.Getenv("EMMLIN_NO_UPDATE_CHECK") == "1" {
 		return
 	}
@@ -158,7 +170,7 @@ func maybeNotifyUpdate() {
 	now := time.Now().UTC()
 	latest := ""
 
-	if cached, ok := loadUpdateCache(cachePath); ok && now.Sub(cached.CheckedAt) < updateCheckTTL {
+	if cached, ok := loadUpdateCache(cachePath); ok && isUpdateCacheFresh(cached, now, ttl) {
 		latest = cached.LatestVersion
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
