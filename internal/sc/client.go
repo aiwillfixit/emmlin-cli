@@ -18,9 +18,11 @@ import (
 
 // Client wraps the official Scalable CLI binary (sc).
 type Client struct {
-	Path       string
-	OnProgress func(msg string)
-	progressMu sync.Mutex
+	Path         string
+	OnProgress   func(msg string)
+	progressMu   sync.Mutex
+	resolveMu    sync.Mutex
+	resolvedPath string
 }
 
 func New(path string) *Client {
@@ -28,6 +30,21 @@ func New(path string) *Client {
 		path = "sc"
 	}
 	return &Client{Path: path}
+}
+
+// BinaryPath resolves and returns the absolute executable path for the `sc` CLI.
+func (c *Client) BinaryPath() (string, error) {
+	c.resolveMu.Lock()
+	defer c.resolveMu.Unlock()
+	if c.resolvedPath != "" {
+		return c.resolvedPath, nil
+	}
+	resolved, err := ResolveBinary(c.Path)
+	if err != nil {
+		return "", err
+	}
+	c.resolvedPath = resolved
+	return resolved, nil
 }
 
 func (c *Client) reportProgress(format string, args ...any) {
@@ -45,8 +62,12 @@ func (c *Client) runJSON(args ...string) (json.RawMessage, error) {
 }
 
 func (c *Client) runJSONContext(ctx context.Context, args ...string) (json.RawMessage, error) {
+	binPath, err := c.BinaryPath()
+	if err != nil {
+		return nil, err
+	}
 	cmdArgs := append(args, "--json")
-	cmd := exec.CommandContext(ctx, c.Path, cmdArgs...)
+	cmd := exec.CommandContext(ctx, binPath, cmdArgs...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -58,7 +79,7 @@ func (c *Client) runJSONContext(ctx context.Context, args ...string) (json.RawMe
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, fmt.Errorf("sc %s: %s", strings.Join(args, " "), msg)
+		return nil, classifySCError(args, msg, err)
 	}
 	return json.RawMessage(stdout.Bytes()), nil
 }

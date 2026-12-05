@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -46,6 +47,9 @@ func shouldRunScheduledSync(now, lastSuccess, lastAttempt time.Time, interval, r
 func isMacLockedError(err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, sc.ErrMacLocked) {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "mac is locked") || strings.Contains(msg, "secure enclave")
