@@ -1,6 +1,6 @@
 # emmlin-cli
 
-Strictly **read-only**, full anonyme open-source companion agent for [emmlin](https://app.emmlin.com) — the analytics, net-sale tax, FIFO lot, and chart cockpit for Scalable Capital traders.
+Strictly **read-only**, **privacy-first**, open-source companion agent for [Emmlin](https://app.emmlin.com/) — the analytics, net-sale tax, FIFO lot, and chart cockpit for Scalable Capital traders.
 
 ## How It Works
 
