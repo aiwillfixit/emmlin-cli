@@ -14,6 +14,14 @@ need_cmd() {
   fi
 }
 
+display_path() {
+  case "$1" in
+    "$HOME")   printf '~' ;;
+    "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;;
+    *)         printf '%s' "$1" ;;
+  esac
+}
+
 need_cmd curl
 need_cmd tar
 
@@ -120,18 +128,18 @@ setup_path() {
 
   mkdir -p "$(dirname "$PROFILE")"
   printf '\n# Added by emmlin installer\n%s\n' "$EXPORT_LINE" >> "$PROFILE"
-  echo "Added ${INSTALL_DIR} to PATH in ${PROFILE}"
+  echo "Added $(display_path "$INSTALL_DIR") to PATH in $(display_path "$PROFILE")"
   NEEDS_SOURCE=true
 }
 
 setup_path
 
 echo ""
-echo "Installed ${BIN_NAME} ${VERSION} to ${TARGET}"
+echo "Installed ${BIN_NAME} ${VERSION} to $(display_path "$TARGET")"
 "$TARGET" version
 echo ""
 if [ "$NEEDS_SOURCE" = "true" ] && [ -n "$PROFILE" ]; then
-  echo "Run 'source ${PROFILE}' or open a new terminal, then:"
+  echo "Run 'source $(display_path "$PROFILE")' or open a new terminal, then:"
 fi
 echo "  sc login --local-read-only"
 echo "  emmlin login"
