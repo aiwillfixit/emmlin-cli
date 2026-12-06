@@ -20,7 +20,7 @@ func runStatus(_ []string) error {
 		fmt.Printf("config: missing (%v)\n", err)
 		fmt.Println("hint: run `emmlin login` to connect your Emmlin account")
 	} else {
-		fmt.Printf("config: %s\n", path)
+		fmt.Printf("config: %s\n", config.DisplayPath(path))
 		fmt.Printf("server: %s\n", cfg.ServerURL)
 		fmt.Printf("sync_interval: %s\n", cfg.SyncInterval)
 		if cfg.LastSyncAt != nil {
@@ -64,7 +64,7 @@ func runStatus(_ []string) error {
 		fmt.Printf("sc binary: missing (%v)\n", binErr)
 		return nil
 	}
-	fmt.Printf("sc binary: %s\n", binPath)
+	fmt.Printf("sc binary: %s\n", config.DisplayPath(binPath))
 
 	who, err := client.Identity()
 	if err != nil {

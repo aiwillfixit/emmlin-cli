@@ -383,9 +383,9 @@ func installLaunchd(spec agentSpec) error {
 	}
 	fmt.Printf("autostart installed (macOS launchd)\n")
 	fmt.Printf("  mode:     %s\n", modeLabel)
-	fmt.Printf("  plist:    %s\n", plistPath)
+	fmt.Printf("  plist:    %s\n", config.DisplayPath(plistPath))
 	fmt.Printf("  interval: every %s\n", spec.Interval)
-	fmt.Printf("  log:      %s\n", spec.LogPath)
+	fmt.Printf("  log:      %s\n", config.DisplayPath(spec.LogPath))
 	return nil
 }
 
@@ -410,7 +410,7 @@ func installSystemd(spec agentSpec) error {
 		}
 		fmt.Printf("autostart installed (Linux systemd --user)\n")
 		fmt.Printf("  mode:     live (opt-in daemon with outbound SSE stream for remote 'Sync now')\n")
-		fmt.Printf("  service:  %s\n", servicePath)
+		fmt.Printf("  service:  %s\n", config.DisplayPath(servicePath))
 		fmt.Printf("  interval: every %s\n", spec.Interval)
 		fmt.Printf("  logs:     journalctl --user -u %s.service\n", systemdUnitBase)
 		return nil
@@ -430,7 +430,7 @@ func installSystemd(spec agentSpec) error {
 
 	fmt.Printf("autostart installed (Linux systemd --user)\n")
 	fmt.Printf("  mode:     scheduled (one-shot timer, no persistent connection)\n")
-	fmt.Printf("  timer:    %s\n", timerPath)
+	fmt.Printf("  timer:    %s\n", config.DisplayPath(timerPath))
 	fmt.Printf("  interval: every %s (Persistent=true catches up after sleep)\n", spec.Interval)
 	fmt.Printf("  logs:     journalctl --user -u %s.service\n", systemdUnitBase)
 	return nil
@@ -450,7 +450,7 @@ func runAutostartUninstall() error {
 		if err := os.Remove(plistPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		fmt.Printf("autostart uninstalled (removed %s)\n", plistPath)
+		fmt.Printf("autostart uninstalled (removed %s)\n", config.DisplayPath(plistPath))
 		return nil
 	case "linux":
 		servicePath, timerPath := systemdUnitPaths(homeDir)
@@ -459,7 +459,7 @@ func runAutostartUninstall() error {
 		_ = os.Remove(timerPath)
 		_ = os.Remove(servicePath)
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-		fmt.Printf("autostart uninstalled (removed %s and %s)\n", servicePath, timerPath)
+		fmt.Printf("autostart uninstalled (removed %s and %s)\n", config.DisplayPath(servicePath), config.DisplayPath(timerPath))
 		return nil
 	default:
 		return fmt.Errorf("autostart is currently supported on macOS and Linux (got %s)", runtime.GOOS)
@@ -495,8 +495,8 @@ func runAutostartStatus() error {
 			fmt.Printf("mode:       %s\n", detectInstalledMode(string(raw)))
 		}
 		fmt.Printf("loaded:     %v\n", loaded)
-		fmt.Printf("plist:      %s\n", plistPath)
-		fmt.Printf("log:        %s\n", launchdLogPath(homeDir))
+		fmt.Printf("plist:      %s\n", config.DisplayPath(plistPath))
+		fmt.Printf("log:        %s\n", config.DisplayPath(launchdLogPath(homeDir)))
 	case "linux":
 		servicePath, timerPath := systemdUnitPaths(homeDir)
 		rawSvc, svcErr := os.ReadFile(servicePath)
@@ -516,9 +516,9 @@ func runAutostartStatus() error {
 		}
 		fmt.Printf("active:     %v\n", active)
 		if isLive {
-			fmt.Printf("service:    %s\n", servicePath)
+			fmt.Printf("service:    %s\n", config.DisplayPath(servicePath))
 		} else {
-			fmt.Printf("timer:      %s\n", timerPath)
+			fmt.Printf("timer:      %s\n", config.DisplayPath(timerPath))
 		}
 	default:
 		fmt.Printf("autostart:  unsupported OS (%s)\n", runtime.GOOS)

@@ -14,7 +14,7 @@ func runInit(_ []string) error {
 		return err
 	}
 	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("config already exists at %s", path)
+		return fmt.Errorf("config already exists at %s", config.DisplayPath(path))
 	}
 
 	cfg := config.Default()
@@ -24,7 +24,7 @@ func runInit(_ []string) error {
 	if err := cfg.Save(path); err != nil {
 		return err
 	}
-	fmt.Printf("Wrote %s\n", path)
+	fmt.Printf("Wrote %s\n", config.DisplayPath(path))
 	fmt.Println("Next: set server_url + api_token, then run: sc login --local-read-only && emmlin sync")
 	return nil
 }
