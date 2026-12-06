@@ -181,7 +181,7 @@ func loginDeviceFlow(
 		if err := cfg.Save(cfgPath); err != nil {
 			return err
 		}
-		fmt.Printf("\nLinked! Saved read-only sync token to %s (mode 0600).\n", cfgPath)
+		fmt.Printf("\nLinked! Saved read-only sync token to %s (mode 0600).\n", config.DisplayPath(cfgPath))
 		fmt.Println("Next: sc login --local-read-only && emmlin sync")
 		return nil
 	}

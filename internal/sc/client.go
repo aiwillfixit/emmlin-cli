@@ -173,7 +173,6 @@ func (c *Client) BrokerIdentityFrom(id Identity) *BrokerIdentity {
 func parseIdentity(raw json.RawMessage) (Identity, error) {
 	var root struct {
 		Data struct {
-			Email  string `json:"email"`
 			UserID string `json:"user_id"`
 			Result struct {
 				PersonOverview struct {
@@ -196,13 +195,6 @@ func parseIdentity(raw json.RawMessage) (Identity, error) {
 		Label:         "authenticated",
 		PersonID:      personID,
 		LocalReadOnly: root.Data.Session.LocalReadOnly,
-	}
-	if root.Data.Email != "" {
-		id.Label = root.Data.Email
-	} else if len(personID) >= 8 {
-		id.Label = fmt.Sprintf("scalable:%s…%s", personID[:4], personID[len(personID)-4:])
-	} else if personID != "" {
-		id.Label = personID
 	}
 	return id, nil
 }

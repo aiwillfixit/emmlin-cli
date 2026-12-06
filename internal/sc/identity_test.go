@@ -38,8 +38,11 @@ func TestParseIdentityUsesPersonOverviewAndMasksLabel(t *testing.T) {
 	if strings.Contains(id.Label, "Max") || strings.Contains(id.Label, "Mustermann") {
 		t.Fatalf("label must never expose real name: %q", id.Label)
 	}
-	if id.Label != "scalable:AbCd…Kl90" {
-		t.Fatalf("unexpected masked label: %q", id.Label)
+	if strings.Contains(id.Label, "AbCd") || strings.Contains(id.Label, "Kl90") {
+		t.Fatalf("label must never expose raw Scalable person ID substrings: %q", id.Label)
+	}
+	if id.Label != "authenticated" {
+		t.Fatalf("expected neutral label \"authenticated\", got: %q", id.Label)
 	}
 
 	h1 := hashIdentifier("person", id.PersonID)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -74,4 +75,31 @@ func (c Config) Save(path string) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o600)
+}
+
+// DisplayPath shortens paths inside the user's home directory to start with "~"
+// so terminal output and screenshots never expose the OS username.
+func DisplayPath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	return displayPathWithHome(p, home)
+}
+
+func displayPathWithHome(p, home string) string {
+	cleanPath := filepath.Clean(p)
+	cleanHome := filepath.Clean(home)
+	if cleanPath == cleanHome {
+		return "~"
+	}
+	sep := string(os.PathSeparator)
+	prefix := cleanHome
+	if !strings.HasSuffix(prefix, sep) {
+		prefix += sep
+	}
+	if strings.HasPrefix(cleanPath, prefix) {
+		return "~" + sep + strings.TrimPrefix(cleanPath, prefix)
+	}
+	return p
 }
