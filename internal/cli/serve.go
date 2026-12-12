@@ -29,6 +29,7 @@ const (
 	lockedRetryBackoff    = 2 * time.Minute
 	errorRetryBackoff     = 5 * time.Minute
 	sseIdleTimeout        = 90 * time.Second
+	sessionProbeFreshness = 15 * time.Minute
 )
 
 // shouldRunScheduledSync checks against wall-clock time (stripping Go's monotonic clock,
@@ -110,6 +111,27 @@ func runServe(args []string) error {
 	var lastAttempt time.Time
 	retryBackoff := errorRetryBackoff
 
+	// Last known Scalable session, so a live reconnect can refresh the web UI
+	// without calling `sc whoami` again.
+	var lastProbe time.Time
+	var lastCode, lastMessage string
+	var lastReport time.Time
+	var reportPending bool
+
+	postStatus := func(ok bool, code, message string, force bool) {
+		if !force && !reportPending && code == lastCode && message == lastMessage && !lastReport.IsZero() && time.Since(lastReport) < time.Minute {
+			return
+		}
+		if err := syncer.ReportSyncResult(cfg, ok, code, message); err != nil {
+			fmt.Fprintf(os.Stderr, "%s could not report sync status: %v\n", time.Now().Format(time.RFC3339), err)
+			lastCode, lastMessage = code, message
+			reportPending = true
+			return
+		}
+		reportPending = false
+		lastCode, lastMessage, lastReport = code, message, time.Now()
+	}
+
 	doSync := func(reason string) {
 		lastAttempt = time.Now().UTC().Round(0)
 		result, err := syncer.Run(cfg, client)
@@ -119,11 +141,19 @@ func runServe(args []string) error {
 			} else {
 				retryBackoff = errorRetryBackoff
 			}
+			if !errors.Is(err, syncer.ErrServerTokenInvalid) {
+				lastProbe = time.Now()
+			}
+			code, message := syncer.DescribeSyncError(err)
+			postStatus(false, code, message, true)
 			fmt.Fprintf(os.Stderr, "%s sync failed (%s): %v\n", time.Now().Format(time.RFC3339), reason, err)
 			return
 		}
 		now := time.Now().UTC().Round(0)
 		lastSync = now
+		lastProbe = now
+		lastCode, lastMessage = "ok", ""
+		reportPending = false
 		retryBackoff = errorRetryBackoff
 		cfg.LastSyncAt = &now
 		_ = cfg.Save(path)
@@ -133,6 +163,7 @@ func runServe(args []string) error {
 
 	remoteTrigger := make(chan struct{}, 1)
 	candleTrigger := make(chan string, 4)
+	sessionCheck := make(chan struct{}, 1)
 	if *live {
 		if strings.TrimSpace(cfg.ServerURL) == "" || strings.TrimSpace(cfg.APIToken) == "" {
 			return fmt.Errorf("--live requires server_url and api_token in config (run `emmlin login` first)")
@@ -142,7 +173,12 @@ func runServe(args []string) error {
 			return err
 		}
 		deviceName := defaultDeviceName()
-		go listenLiveSyncEvents(ctx, serverURL, cfg.APIToken, deviceName, remoteTrigger, candleTrigger)
+		go listenLiveSyncEvents(ctx, serverURL, cfg.APIToken, deviceName, remoteTrigger, candleTrigger, func() {
+			select {
+			case sessionCheck <- struct{}{}:
+			default:
+			}
+		})
 	}
 
 	if !*noInitial {
@@ -152,6 +188,9 @@ func runServe(args []string) error {
 	for {
 		select {
 		case <-checkTicker.C:
+			if reportPending && lastCode != "" {
+				postStatus(lastCode == "ok", lastCode, lastMessage, true)
+			}
 			if shouldRunScheduledSync(time.Now(), lastSync, lastAttempt, interval, retryBackoff) {
 				doSync("scheduled")
 			}
@@ -164,6 +203,22 @@ func runServe(args []string) error {
 				continue
 			}
 			doSync("remote")
+		case <-sessionCheck:
+			if reportPending && lastCode != "" {
+				postStatus(lastCode == "ok", lastCode, lastMessage, true)
+				continue
+			}
+			stale := lastProbe.IsZero() || time.Since(lastProbe) > sessionProbeFreshness
+			if stale {
+				_, err := client.Identity()
+				lastProbe = time.Now()
+				code, message := syncer.DescribeSyncError(err)
+				postStatus(err == nil, code, message, false)
+				continue
+			}
+			if lastCode != "" && lastCode != "ok" {
+				postStatus(false, lastCode, lastMessage, false)
+			}
 		case isin := <-candleTrigger:
 			stored, err := syncer.FetchCandlesForISIN(cfg, client, isin)
 			if err != nil {
@@ -191,7 +246,7 @@ func defaultDeviceName() string {
 // listenLiveSyncEvents keeps a unidirectional outbound HTTPS SSE stream open to the Emmlin server.
 // Security invariant: the client ONLY reacts to `event: sync_now` and `event: fetch_candles`
 // (strictly validated 12-char alphanumeric ISIN) and ignores all other events/data.
-func listenLiveSyncEvents(ctx context.Context, serverURL, apiToken, deviceName string, triggerCh chan<- struct{}, candleCh chan<- string) {
+func listenLiveSyncEvents(ctx context.Context, serverURL, apiToken, deviceName string, triggerCh chan<- struct{}, candleCh chan<- string, onConnected func()) {
 	httpClient := httpclient.NewStream()
 	streamURL := fmt.Sprintf("%s/v1/sync/events?device=%s&version=%s",
 		strings.TrimRight(serverURL, "/"),
@@ -253,6 +308,9 @@ func listenLiveSyncEvents(ctx context.Context, serverURL, apiToken, deviceName s
 		// Connected cleanly -> reset backoff
 		backoff = 3 * time.Second
 		fmt.Printf("%s live stream connected (%s)\n", time.Now().Format(time.RFC3339), deviceName)
+		if onConnected != nil {
+			onConnected()
+		}
 
 		// Watchdog closes half-open TCP sockets left behind after laptop sleep if no
 		// SSE heartbeat (`: ping` every 25s) arrives within sseIdleTimeout.

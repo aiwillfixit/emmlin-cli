@@ -1,9 +1,13 @@
 package syncer
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/aiwillfixit/emmlin-cli/internal/config"
@@ -59,5 +63,46 @@ func TestVerifyServerTokenAndPreFlightAbort(t *testing.T) {
 	)
 	if !errors.Is(err, ErrServerTokenInvalid) {
 		t.Fatalf("expected pre-flight ErrServerTokenInvalid before sc check, got: %v", err)
+	}
+}
+
+func TestDescribeAndReportNotLoggedIn(t *testing.T) {
+	err := fmt.Errorf("%w: sc whoami: No active session. Run 'sc login'. (run `sc login --local-read-only`)", sc.ErrNotLoggedIn)
+	code, message := DescribeSyncError(err)
+	if code != "sc_not_logged_in" {
+		t.Fatalf("code=%q", code)
+	}
+	if !strings.Contains(message, "No active session") || !strings.Contains(message, "sc login --local-read-only") {
+		t.Fatalf("message=%q", message)
+	}
+
+	var gotAuth string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sync/result" || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		body, _ := io.ReadAll(r.Body)
+		if jerr := json.Unmarshal(body, &got); jerr != nil {
+			t.Errorf("decode: %v", jerr)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"sc_session":"not_logged_in"}`))
+	}))
+	defer srv.Close()
+
+	if repErr := ReportSyncResult(config.Config{ServerURL: srv.URL, APIToken: "tok"}, false, code, message); repErr != nil {
+		t.Fatalf("report: %v", repErr)
+	}
+	if gotAuth != "Bearer tok" {
+		t.Fatalf("auth=%q", gotAuth)
+	}
+	if got["ok"] != false || got["code"] != "sc_not_logged_in" {
+		t.Fatalf("body=%v", got)
+	}
+	if !strings.Contains(fmt.Sprint(got["message"]), "No active session") {
+		t.Fatalf("body=%v", got)
 	}
 }
