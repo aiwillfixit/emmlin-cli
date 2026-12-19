@@ -21,6 +21,7 @@ const (
 	launchdLabel           = "com.emmlin.sync"
 	legacyLaunchdLabel     = "io.scalytics.sync"
 	systemdUnitBase        = "emmlin-sync"
+	windowsTaskName        = "EmmlinSync"
 	autostartDefaultPeriod = 2 * time.Hour
 	autostartMinPeriod     = 30 * time.Minute
 )
@@ -337,9 +338,43 @@ func runAutostartInstall(args []string) error {
 		return installLaunchd(spec)
 	case "linux":
 		return installSystemd(spec)
+	case "windows":
+		return installWindowsTask(spec)
 	default:
-		return fmt.Errorf("autostart is currently supported on macOS and Linux (got %s); use `emmlin serve` instead", runtime.GOOS)
+		return fmt.Errorf("autostart is currently supported on macOS, Linux, and Windows (got %s); use `emmlin serve` instead", runtime.GOOS)
 	}
+}
+
+func installWindowsTask(spec agentSpec) error {
+	var args []string
+	var modeLabel string
+	if spec.Live {
+		tr := fmt.Sprintf(`"%s" serve --live`, spec.ExecPath)
+		args = []string{"/Create", "/TN", windowsTaskName, "/SC", "ONLOGON", "/TR", tr, "/F"}
+		modeLabel = "live (opt-in daemon with outbound SSE stream for remote 'Sync now')"
+	} else {
+		mins := int(spec.Interval.Minutes())
+		if mins < 30 {
+			mins = 30
+		}
+		tr := fmt.Sprintf(`"%s" sync`, spec.ExecPath)
+		args = []string{"/Create", "/TN", windowsTaskName, "/SC", "MINUTE", "/MO", strconv.Itoa(mins), "/TR", tr, "/F"}
+		modeLabel = "scheduled (one-shot timer, no persistent connection)"
+	}
+
+	if out, err := exec.Command("schtasks", args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("schtasks /Create failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if spec.Live {
+		// Best-effort immediate start so the user doesn't have to log out and back in
+		_ = exec.Command("schtasks", "/Run", "/TN", windowsTaskName).Run()
+	}
+
+	fmt.Printf("autostart installed (Windows Task Scheduler)\n")
+	fmt.Printf("  task:     %s\n", windowsTaskName)
+	fmt.Printf("  mode:     %s\n", modeLabel)
+	fmt.Printf("  interval: every %s\n", spec.Interval)
+	return nil
 }
 
 func installLaunchd(spec agentSpec) error {
@@ -461,8 +496,13 @@ func runAutostartUninstall() error {
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 		fmt.Printf("autostart uninstalled (removed %s and %s)\n", config.DisplayPath(servicePath), config.DisplayPath(timerPath))
 		return nil
+	case "windows":
+		_ = exec.Command("schtasks", "/End", "/TN", windowsTaskName).Run()
+		_ = exec.Command("schtasks", "/Delete", "/TN", windowsTaskName, "/F").Run()
+		fmt.Printf("autostart uninstalled (removed Windows Task Scheduler task %s)\n", windowsTaskName)
+		return nil
 	default:
-		return fmt.Errorf("autostart is currently supported on macOS and Linux (got %s)", runtime.GOOS)
+		return fmt.Errorf("autostart is currently supported on macOS, Linux, and Windows (got %s)", runtime.GOOS)
 	}
 }
 
@@ -520,6 +560,10 @@ func runAutostartStatus() error {
 		} else {
 			fmt.Printf("timer:      %s\n", config.DisplayPath(timerPath))
 		}
+	case "windows":
+		installed := exec.Command("schtasks", "/Query", "/TN", windowsTaskName, "/FO", "LIST").Run() == nil
+		fmt.Printf("autostart:  Windows Task Scheduler (%s)\n", windowsTaskName)
+		fmt.Printf("installed:  %v\n", installed)
 	default:
 		fmt.Printf("autostart:  unsupported OS (%s)\n", runtime.GOOS)
 	}

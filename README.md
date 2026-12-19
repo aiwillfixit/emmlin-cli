@@ -8,23 +8,31 @@ Strictly **read-only**, **privacy-first**, open-source companion agent for [Emml
 2. **Analytics only, zero personal data:** `emmlin-cli` reads only portfolio analytics (positions, transactions, etc.) and pushes a snapshot to your emmlin cockpit —0 personal data like name.
 3. **Manual, scheduled, or live sync:** Run `emmlin sync` manually, enable scheduled background sync every 2 hours (`emmlin autostart install`), or opt into live mode (`emmlin autostart install --live`) to trigger syncs right from the Emmlin web dashboard.
 
-## Quick Start (macOS & Linux)
+## Quick Start (macOS, Linux & Windows)
 
-### 1. Install the official Scalable CLI (`sc`)
+### 1. Install the official Scalable CLI (`sc` / `scalable-cli.exe`)
 
 Follow the official release instructions at [ScalableCapital/scalable-cli](https://github.com/ScalableCapital/scalable-cli/releases), then sign in strictly read-only:
 
 ```bash
-sc login --local-read-only
+sc login --local-read-only                  # macOS & Linux
+.\scalable-cli.exe login --local-read-only  # Windows (PowerShell)
 ```
 
 ### 2. Install or update `emmlin`
 
-Install (or update) the prebuilt macOS/Linux binary with automatic SHA256 verification:
+Install (or update) the prebuilt binary with automatic SHA256 verification:
 
+**macOS & Linux:**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.sh | sh
 ```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.ps1 | iex
+```
+_(On Windows, `emmlin` automatically uses `scalable-cli.exe` to avoid colliding with Windows' built-in `sc.exe` Service Controller.)_
 
 _(Alternatively, download a tarball manually from [GitHub Releases](https://github.com/aiwillfixit/emmlin-cli/releases), or build from source with_ `go install github.com/aiwillfixit/emmlin-cli/cmd/emmlin@latest`_.)_
 
@@ -98,6 +106,9 @@ You don't have to take our word for it. The entire CLI is intentionally small (~
 - `sc broker candlesticks --isin <isin> --timeframe <tf> --json`
 - `sc broker savings-plans --json`
 - `sc broker watchlist --include-year-to-date --json`
+- `sc quotes --isin <isins> --json` _(v1.4+, read-only batch quotes up to 100 ISINs for prices & spreads)_
+- `sc broker performance-matrix --isin <isin> --json` _(v1.4+, read-only monthly/quarterly/yearly returns, 24h local cache)_
+- `sc wealth portfolios --json` & `sc wealth overview --portfolio-id <id> --json` _(v1.4+, read-only valuation; portfolio ID hashed locally)_
 - `sc overnight --json` & `sc overnight transactions --page-size 100 --json`
 
 ## Sync Modes: Scheduled (Default) vs. Live (`--live`) — Pros & Cons

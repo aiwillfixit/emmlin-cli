@@ -17,6 +17,8 @@ var (
 	ErrNotLoggedIn = errors.New("sc session not logged in")
 	// ErrMacLocked indicates macOS Secure Enclave / Keychain is locked while screen is locked.
 	ErrMacLocked = errors.New("mac locked")
+	// ErrRefreshRetryable indicates `sc` preserved the session after a transient refresh failure (exit code 30).
+	ErrRefreshRetryable = errors.New("sc session refresh temporarily unavailable (retryable)")
 )
 
 func expandTilde(p string) string {
@@ -46,14 +48,36 @@ func isExecutableFile(path string) bool {
 	return info.Mode()&0o111 != 0
 }
 
+func normalizeTargetBinary(configured, goos string) string {
+	target := strings.TrimSpace(configured)
+	if goos == "windows" {
+		if target == "" {
+			return "scalable-cli.exe"
+		}
+		// Never invoke Windows Service Controller (C:\Windows\System32\sc.exe) when bare "sc"/"sc.exe" is configured.
+		if !strings.ContainsAny(target, `/\`) && (strings.EqualFold(target, "sc") || strings.EqualFold(target, "sc.exe")) {
+			return "scalable-cli.exe"
+		}
+		return target
+	}
+	if target == "" {
+		return "sc"
+	}
+	return target
+}
+
 func fallbackBinaryCandidates(name, homeDir string) []string {
 	var dirs []string
 	if runtime.GOOS == "windows" {
 		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
-			dirs = append(dirs, filepath.Join(localAppData, "Programs", "sc"))
+			dirs = append(dirs,
+				filepath.Join(localAppData, "Programs", "scalable-cli"),
+				filepath.Join(localAppData, "Programs", "sc"),
+			)
 		}
 		if homeDir != "" {
 			dirs = append(dirs,
+				filepath.Join(homeDir, "Downloads"),
 				filepath.Join(homeDir, ".local", "bin"),
 				filepath.Join(homeDir, "go", "bin"),
 				filepath.Join(homeDir, "bin"),
@@ -114,10 +138,7 @@ func resolveBinaryWith(envOverride, configured, homeDir string) (string, error) 
 		)
 	}
 
-	target := expandTilde(configured)
-	if target == "" {
-		target = "sc"
-	}
+	target := normalizeTargetBinary(expandTilde(configured), runtime.GOOS)
 
 	// Explicit path (absolute or relative with separator): verify directly
 	if strings.ContainsAny(target, `/\`) || filepath.IsAbs(target) {
@@ -143,22 +164,43 @@ func resolveBinaryWith(envOverride, configured, homeDir string) (string, error) 
 		}
 	}
 
+	installHint := "Install it via `brew install scalablecapital/tap/sc` (https://github.com/ScalableCapital/scalable-cli)"
+	if runtime.GOOS == "windows" {
+		installHint = "Download `scalable-cli.exe` from https://github.com/ScalableCapital/scalable-cli/releases and add it to PATH"
+	}
 	return "", fmt.Errorf(
 		"%w: Scalable CLI (%s) was not found in PATH or standard locations. "+
-			"Install it via `brew install scalablecapital/tap/sc` (https://github.com/ScalableCapital/scalable-cli), "+
-			"or set `sc_path` in ~/.config/emmlin/config.yaml (or EMMLIN_SC_PATH)",
+			"%s, or set `sc_path` in ~/.config/emmlin/config.yaml (or EMMLIN_SC_PATH)",
 		ErrBinaryNotFound,
 		target,
+		installHint,
 	)
 }
 
 func classifySCError(args []string, msg string, runErr error) error {
+	return classifySCErrorWithCode(args, "", msg, runErr)
+}
+
+func classifySCErrorWithCode(args []string, errCode, msg string, runErr error) error {
 	if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, os.ErrNotExist) {
 		return fmt.Errorf("%w: %s", ErrBinaryNotFound, msg)
 	}
 	lower := strings.ToLower(msg)
 	if strings.Contains(lower, "mac is locked") || strings.Contains(lower, "secure enclave") {
 		return fmt.Errorf("%w: sc %s: %s", ErrMacLocked, strings.Join(args, " "), msg)
+	}
+	// Check sc v1.4.0 retryable refresh outcome BEFORE generic authHints so transient
+	// DNS/network/keyring issues never trigger a false "not logged in" notice.
+	if strings.EqualFold(strings.TrimSpace(errCode), "refresh_retryable") || strings.Contains(lower, "refresh_retryable") {
+		return fmt.Errorf("%w: sc %s: %s", ErrRefreshRetryable, strings.Join(args, " "), msg)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 30 &&
+		strings.Contains(lower, "refresh") &&
+		!strings.Contains(lower, "invalid_grant") &&
+		!strings.Contains(lower, "login required") &&
+		!strings.Contains(lower, "not logged in") {
+		return fmt.Errorf("%w: sc %s: %s", ErrRefreshRetryable, strings.Join(args, " "), msg)
 	}
 	authHints := []string{
 		"not logged in",

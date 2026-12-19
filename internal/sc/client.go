@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -27,7 +29,11 @@ type Client struct {
 
 func New(path string) *Client {
 	if path == "" {
-		path = "sc"
+		if runtime.GOOS == "windows" {
+			path = "scalable-cli.exe"
+		} else {
+			path = "sc"
+		}
 	}
 	return &Client{Path: path}
 }
@@ -66,34 +72,57 @@ func (c *Client) runJSONContext(ctx context.Context, args ...string) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	cmdArgs := append(args, "--json")
-	cmd := exec.CommandContext(ctx, binPath, cmdArgs...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = errorMessage(stdout.Bytes())
+	cmdArgs := append(append([]string(nil), args...), "--json")
+	for attempt := 0; attempt < 2; attempt++ {
+		cmd := exec.CommandContext(ctx, binPath, cmdArgs...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			errCode, jsonMsg := errorDetails(stdout.Bytes())
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = jsonMsg
+			}
+			if msg == "" {
+				msg = err.Error()
+			}
+			classified := classifySCErrorWithCode(args, errCode, msg, err)
+			if attempt == 0 && errors.Is(classified, ErrRefreshRetryable) {
+				timer := time.NewTimer(2 * time.Second)
+				select {
+				case <-timer.C:
+					continue
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, classified
+				}
+			}
+			return nil, classified
 		}
-		if msg == "" {
-			msg = err.Error()
-		}
-		return nil, classifySCError(args, msg, err)
+		return json.RawMessage(stdout.Bytes()), nil
 	}
-	return json.RawMessage(stdout.Bytes()), nil
+	return nil, fmt.Errorf("sc %s failed after retry", strings.Join(args, " "))
 }
 
-func errorMessage(stdout []byte) string {
+func errorDetails(stdout []byte) (code, msg string) {
 	var env struct {
 		Error struct {
+			Code    string `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(stdout, &env) == nil && env.Error.Message != "" {
-		return env.Error.Message
+	if json.Unmarshal(stdout, &env) == nil {
+		if env.Error.Code != "" || env.Error.Message != "" {
+			return strings.TrimSpace(env.Error.Code), strings.TrimSpace(env.Error.Message)
+		}
 	}
-	return strings.TrimSpace(string(stdout))
+	return "", strings.TrimSpace(string(stdout))
+}
+
+func errorMessage(stdout []byte) string {
+	_, msg := errorDetails(stdout)
+	return msg
 }
 
 // Identity is the sc 1.3 session view Emmlin is allowed to print (never stores or prints real names).
@@ -239,6 +268,315 @@ func (c *Client) PortfolioChart(timeframe string) (json.RawMessage, error) {
 		timeframe = "1y"
 	}
 	return c.runJSON("broker", "chart", "--timeframe", timeframe)
+}
+
+const (
+	quotesBatchSize        = 100
+	maxWealthPortfolios    = 10
+	perfMatrixCacheTTL     = 24 * time.Hour
+	maxPerfMatrixFetchSync = 25
+)
+
+func isValidISINCode(raw string) (string, bool) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if len(s) != 12 {
+		return "", false
+	}
+	for i := 0; i < 12; i++ {
+		ch := s[i]
+		isLetter := ch >= 'A' && ch <= 'Z'
+		isDigit := ch >= '0' && ch <= '9'
+		if i < 2 && !isLetter {
+			return "", false
+		}
+		if !isLetter && !isDigit {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+func isUnrecognizedSCSubcommand(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unrecognized subcommand") ||
+		strings.Contains(lower, "unknown command") ||
+		strings.Contains(lower, "invalid subcommand")
+}
+
+func isSCRateLimited(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "rate_limited") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "too many requests") ||
+		strings.Contains(lower, "429")
+}
+
+func unwrapDataEnvelope(raw json.RawMessage) json.RawMessage {
+	var env struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &env) == nil && len(bytes.TrimSpace(env.Data)) > 0 {
+		return env.Data
+	}
+	return raw
+}
+
+func extractQuoteItems(raw json.RawMessage) []json.RawMessage {
+	data := unwrapDataEnvelope(raw)
+	var root struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if json.Unmarshal(data, &root) != nil {
+		return nil
+	}
+	return root.Items
+}
+
+// Quotes fetches consolidated batch quote snapshots (mid/bid/ask/spread) via sc v1.4+
+// for up to 100 distinct ISINs per command without requiring a Broker portfolio selection.
+func (c *Client) Quotes(isins []string) (json.RawMessage, error) {
+	seen := map[string]bool{}
+	clean := make([]string, 0, len(isins))
+	for _, raw := range isins {
+		isin, ok := isValidISINCode(raw)
+		if !ok || seen[isin] {
+			continue
+		}
+		seen[isin] = true
+		clean = append(clean, isin)
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+
+	var merged []json.RawMessage
+	for i := 0; i < len(clean); i += quotesBatchSize {
+		end := i + quotesBatchSize
+		if end > len(clean) {
+			end = len(clean)
+		}
+		chunk := clean[i:end]
+		raw, err := c.runJSON("quotes", "--isin", strings.Join(chunk, ","))
+		if err != nil {
+			if isUnrecognizedSCSubcommand(err) || len(merged) == 0 {
+				return nil, err
+			}
+			break
+		}
+		merged = append(merged, extractQuoteItems(raw)...)
+	}
+	if len(merged) == 0 {
+		return nil, nil
+	}
+	out, err := json.Marshal(map[string]any{"items": merged})
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(out), nil
+}
+
+type wealthPortfolioMeta struct {
+	PortfolioID   string `json:"portfolio_id"`
+	DisplayName   string `json:"display_name"`
+	PortfolioType string `json:"portfolio_type"`
+	Cancelled     *bool  `json:"cancelled"`
+	Invested      *bool  `json:"invested"`
+}
+
+func projectWealthEntry(meta wealthPortfolioMeta, overviewRaw json.RawMessage) map[string]any {
+	data := unwrapDataEnvelope(overviewRaw)
+	var overviewMap map[string]any
+	if err := json.Unmarshal(data, &overviewMap); err != nil {
+		overviewMap = map[string]any{}
+	}
+	// Privacy invariant: raw Scalable Wealth portfolio IDs must never leave the local machine.
+	delete(overviewMap, "portfolio_id")
+	delete(overviewMap, "id")
+
+	entry := map[string]any{
+		"portfolio_id_hash": hashIdentifier("wealth_portfolio", meta.PortfolioID),
+		"display_name":      strings.TrimSpace(meta.DisplayName),
+		"portfolio_type":    strings.TrimSpace(meta.PortfolioType),
+		"overview":          overviewMap,
+	}
+	if meta.Invested != nil {
+		entry["invested"] = *meta.Invested
+	}
+	return entry
+}
+
+// Wealth fetches read-only Scalable Wealth portfolios & valuations (sc v1.4+).
+// Raw Wealth portfolio IDs are hashed locally before returning.
+func (c *Client) Wealth() (json.RawMessage, error) {
+	rawList, err := c.runJSON("wealth", "portfolios")
+	if err != nil {
+		return nil, err
+	}
+	data := unwrapDataEnvelope(rawList)
+	var root struct {
+		Portfolios []wealthPortfolioMeta `json:"portfolios"`
+	}
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil, err
+	}
+
+	out := make([]map[string]any, 0, len(root.Portfolios))
+	for _, p := range root.Portfolios {
+		if len(out) >= maxWealthPortfolios {
+			break
+		}
+		if strings.TrimSpace(p.PortfolioID) == "" {
+			continue
+		}
+		if p.Cancelled != nil && *p.Cancelled {
+			continue
+		}
+		rawOverview, ovErr := c.runJSON("wealth", "overview", "--portfolio-id", p.PortfolioID)
+		if ovErr != nil {
+			if errors.Is(ovErr, ErrNotLoggedIn) || errors.Is(ovErr, ErrMacLocked) || isSCRateLimited(ovErr) {
+				break
+			}
+			continue
+		}
+		out = append(out, projectWealthEntry(p, rawOverview))
+	}
+
+	encoded, err := json.Marshal(map[string]any{"portfolios": out})
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(encoded), nil
+}
+
+type perfMatrixCacheEntry struct {
+	FetchedAt time.Time       `json:"fetched_at"`
+	Data      json.RawMessage `json:"data"`
+}
+
+func perfMatrixCachePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config", "emmlin", "perf-matrix-cache.json")
+}
+
+func loadPerfMatrixCache() map[string]perfMatrixCacheEntry {
+	path := perfMatrixCachePath()
+	if path == "" {
+		return map[string]perfMatrixCacheEntry{}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return map[string]perfMatrixCacheEntry{}
+	}
+	var cache map[string]perfMatrixCacheEntry
+	if json.Unmarshal(data, &cache) != nil || cache == nil {
+		return map[string]perfMatrixCacheEntry{}
+	}
+	return cache
+}
+
+func savePerfMatrixCache(cache map[string]perfMatrixCacheEntry) {
+	path := perfMatrixCachePath()
+	if path == "" {
+		return
+	}
+	data, err := json.Marshal(cache)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(path, data, 0o600)
+}
+
+func hasNonNullMatrix(data json.RawMessage) bool {
+	var parsed struct {
+		Matrix json.RawMessage `json:"matrix"`
+	}
+	if json.Unmarshal(data, &parsed) != nil {
+		return false
+	}
+	trimmed := bytes.TrimSpace(parsed.Matrix)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+// PerformanceMatrix fetches read-only monthly, quarterly & yearly returns for a security (sc v1.4+).
+func (c *Client) PerformanceMatrix(rawISIN string) (json.RawMessage, error) {
+	isin, ok := isValidISINCode(rawISIN)
+	if !ok {
+		return nil, fmt.Errorf("invalid ISIN %q", rawISIN)
+	}
+	raw, err := c.runJSON("broker", "performance-matrix", "--isin", isin)
+	if err != nil {
+		return nil, err
+	}
+	data := unwrapDataEnvelope(raw)
+	if !hasNonNullMatrix(data) {
+		return nil, nil
+	}
+	return data, nil
+}
+
+// PerformanceMatrices fetches & caches (24h locally) performance matrices for up to 25 fresh holdings per sync.
+func (c *Client) PerformanceMatrices(isins []string) (json.RawMessage, error) {
+	seen := map[string]bool{}
+	cache := loadPerfMatrixCache()
+	now := time.Now().UTC()
+	var items []json.RawMessage
+	fetched := 0
+	dirty := false
+
+	for _, raw := range isins {
+		isin, ok := isValidISINCode(raw)
+		if !ok || seen[isin] {
+			continue
+		}
+		seen[isin] = true
+
+		if hit, found := cache[isin]; found && now.Sub(hit.FetchedAt) < perfMatrixCacheTTL {
+			if hasNonNullMatrix(hit.Data) {
+				items = append(items, hit.Data)
+			}
+			continue
+		}
+		if fetched >= maxPerfMatrixFetchSync {
+			continue
+		}
+		fetched++
+		data, err := c.PerformanceMatrix(isin)
+		if err != nil {
+			if isUnrecognizedSCSubcommand(err) || errors.Is(err, ErrNotLoggedIn) || errors.Is(err, ErrMacLocked) || isSCRateLimited(err) {
+				break
+			}
+			continue
+		}
+		cache[isin] = perfMatrixCacheEntry{FetchedAt: now, Data: data}
+		dirty = true
+		if len(data) > 0 && hasNonNullMatrix(data) {
+			items = append(items, data)
+		}
+	}
+
+	if dirty {
+		savePerfMatrixCache(cache)
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(map[string]any{"items": items})
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(encoded), nil
 }
 
 const candleCacheTTL = 6 * time.Hour

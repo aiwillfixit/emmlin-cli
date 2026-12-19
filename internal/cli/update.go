@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ const (
 	updateCheckTTL           = 24 * time.Hour
 	diagnosticUpdateCheckTTL = 5 * time.Minute
 	curlUpdateCommand        = "curl -fsSL https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.sh | sh"
+	powershellUpdateCommand  = "irm https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.ps1 | iex"
 	brewUpdateCommand        = "brew upgrade emmlin"
 )
 
@@ -111,6 +113,9 @@ func updateCommandForExecutable(exePath string) string {
 }
 
 func suggestedUpdateCommand() string {
+	if runtime.GOOS == "windows" {
+		return powershellUpdateCommand
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return curlUpdateCommand

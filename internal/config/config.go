@@ -4,11 +4,21 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+// DefaultSCBinary returns the default Scalable CLI executable name for the current OS.
+// On Windows the official binary is `scalable-cli.exe` to avoid colliding with Windows `sc.exe`.
+func DefaultSCBinary() string {
+	if runtime.GOOS == "windows" {
+		return "scalable-cli.exe"
+	}
+	return "sc"
+}
 
 type Config struct {
 	ServerURL    string     `yaml:"server_url"`
@@ -22,7 +32,7 @@ func Default() Config {
 	return Config{
 		ServerURL:    "https://app.emmlin.com",
 		APIToken:     "",
-		SCPath:       "sc",
+		SCPath:       DefaultSCBinary(),
 		SyncInterval: "2h",
 	}
 }
@@ -57,8 +67,8 @@ func Load(path string) (Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return Config{}, err
 	}
-	if cfg.SCPath == "" {
-		cfg.SCPath = "sc"
+	if cfg.SCPath == "" || (runtime.GOOS == "windows" && strings.EqualFold(strings.TrimSpace(cfg.SCPath), "sc")) {
+		cfg.SCPath = DefaultSCBinary()
 	}
 	if cfg.SyncInterval == "" {
 		cfg.SyncInterval = "2h"

@@ -1,0 +1,110 @@
+package sc
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestClassifySCErrorRefreshRetryable(t *testing.T) {
+	// Structured JSON code refresh_retryable must NOT be misclassified as ErrNotLoggedIn.
+	err := classifySCErrorWithCode([]string{"whoami"}, "refresh_retryable", "Session token refresh failed due to DNS resolution; retry later.", nil)
+	if !errors.Is(err, ErrRefreshRetryable) {
+		t.Fatalf("expected ErrRefreshRetryable, got: %v", err)
+	}
+	if errors.Is(err, ErrNotLoggedIn) {
+		t.Fatalf("refresh_retryable must not be classified as ErrNotLoggedIn: %v", err)
+	}
+
+	// Text fallback containing refresh_retryable
+	err2 := classifySCErrorWithCode([]string{"broker", "overview"}, "", "error: refresh_retryable (network unreachable)", nil)
+	if !errors.Is(err2, ErrRefreshRetryable) {
+		t.Fatalf("expected ErrRefreshRetryable from message, got: %v", err2)
+	}
+}
+
+func TestNormalizeTargetBinaryWindowsSafety(t *testing.T) {
+	cases := []struct {
+		configured string
+		goos       string
+		want       string
+	}{
+		{"sc", "windows", "scalable-cli.exe"},
+		{"SC.EXE", "windows", "scalable-cli.exe"},
+		{"", "windows", "scalable-cli.exe"},
+		{`C:\tools\sc.exe`, "windows", `C:\tools\sc.exe`},
+		{"scalable-cli.exe", "windows", "scalable-cli.exe"},
+		{"sc", "darwin", "sc"},
+		{"", "linux", "sc"},
+	}
+	for _, tc := range cases {
+		got := normalizeTargetBinary(tc.configured, tc.goos)
+		if got != tc.want {
+			t.Errorf("normalizeTargetBinary(%q, %q) = %q, want %q", tc.configured, tc.goos, got, tc.want)
+		}
+	}
+}
+
+func TestExtractQuoteItemsAndErrorDetails(t *testing.T) {
+	env := json.RawMessage(`{"data":{"items":[{"isin":"US0378331005","status":"ok","quote":{"mid_price":"200.50","bid_price":"200.40","ask_price":"200.60"}}]}}`)
+	items := extractQuoteItems(env)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 quote item, got %d", len(items))
+	}
+	if !strings.Contains(string(items[0]), `"US0378331005"`) {
+		t.Fatalf("unexpected quote item: %s", string(items[0]))
+	}
+
+	code, msg := errorDetails([]byte(`{"error":{"code":"refresh_retryable","message":"try again"}}`))
+	if code != "refresh_retryable" || msg != "try again" {
+		t.Fatalf("unexpected errorDetails: code=%q msg=%q", code, msg)
+	}
+}
+
+func TestProjectWealthEntryHashesAndStripsRawID(t *testing.T) {
+	invested := true
+	meta := wealthPortfolioMeta{
+		PortfolioID:   "raw-wealth-id-12345",
+		DisplayName:   "Global Portfolio",
+		PortfolioType: "BROKER_MANAGED",
+		Invested:      &invested,
+	}
+	rawOverview := json.RawMessage(`{
+		"data": {
+			"portfolio_id": "raw-wealth-id-12345",
+			"id": "raw-wealth-id-12345",
+			"valuation_status": "available",
+			"valuation": "12345.67",
+			"time_weighted_return": "0.085"
+		}
+	}`)
+	entry := projectWealthEntry(meta, rawOverview)
+	hash, _ := entry["portfolio_id_hash"].(string)
+	if len(hash) != 64 {
+		t.Fatalf("expected 64-char sha256 hex hash, got %q", hash)
+	}
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	if strings.Contains(string(encoded), "raw-wealth-id-12345") {
+		t.Fatalf("raw wealth portfolio_id leaked into output: %s", string(encoded))
+	}
+	ov, _ := entry["overview"].(map[string]any)
+	if _, hasID := ov["portfolio_id"]; hasID {
+		t.Fatalf("overview still contains portfolio_id")
+	}
+}
+
+func TestUnwrapDataEnvelopeAndHasNonNullMatrix(t *testing.T) {
+	wrapped := json.RawMessage(`{"data":{"isin":"US0378331005","source":"CONSOLIDATED","matrix":{"currency":"EUR","performances":[]}}}`)
+	data := unwrapDataEnvelope(wrapped)
+	if !hasNonNullMatrix(data) {
+		t.Fatalf("expected non-null matrix for %s", string(data))
+	}
+	nullMatrix := json.RawMessage(`{"isin":"US0378331005","source":"CONSOLIDATED","matrix":null}`)
+	if hasNonNullMatrix(nullMatrix) {
+		t.Fatalf("expected null matrix to return false")
+	}
+}

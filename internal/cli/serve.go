@@ -136,7 +136,7 @@ func runServe(args []string) error {
 		lastAttempt = time.Now().UTC().Round(0)
 		result, err := syncer.Run(cfg, client)
 		if err != nil {
-			if isMacLockedError(err) {
+			if isMacLockedError(err) || errors.Is(err, sc.ErrRefreshRetryable) {
 				retryBackoff = lockedRetryBackoff
 			} else {
 				retryBackoff = errorRetryBackoff
