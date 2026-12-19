@@ -75,6 +75,12 @@ func runServe(args []string) error {
 		return err
 	}
 
+	lock, err := acquireServeLock(path)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
 	rawInterval := cfg.SyncInterval
 	if strings.TrimSpace(*intervalFlag) != "" {
 		rawInterval = *intervalFlag
