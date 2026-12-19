@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,6 +20,8 @@ func TestIsNewerVersion(t *testing.T) {
 		{"0.1.1", "0.1.0", true},
 		{"v1.0.0", "0.9.9", true},
 		{"v0.1.0", "0.1.0", false},
+		{"1.4.0", "1.3.0", true},
+		{"1.4.0", "1.4.0", false},
 		{"v0.1.0", "v0.2.0", false},
 		{"v0.1.0", "dev", false},
 		{"invalid", "0.1.0", false},
@@ -62,5 +66,25 @@ func TestIsUpdateCacheFresh(t *testing.T) {
 	}
 	if !isUpdateCacheFresh(tenMinsAgo, now, updateCheckTTL) {
 		t.Fatalf("expected 10m-old cache to remain fresh for 24h TTL")
+	}
+}
+
+func TestSuggestedSCUpdateCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		got := suggestedSCUpdateCommand(`C:\tools\scalable-cli.exe`)
+		if !strings.Contains(got, scReleasesURL) {
+			t.Fatalf("expected releases URL on windows, got %q", got)
+		}
+		return
+	}
+	if got := suggestedSCUpdateCommand("/opt/homebrew/Cellar/sc/1.3.0/bin/sc"); got != brewSCUpdateCommand {
+		t.Fatalf("expected brew upgrade command for Cellar sc path, got %q", got)
+	}
+	if got := suggestedSCUpdateCommand("/opt/homebrew/bin/sc"); got != brewSCUpdateCommand {
+		t.Fatalf("expected brew upgrade command for /homebrew/ sc path, got %q", got)
+	}
+	gotGeneric := suggestedSCUpdateCommand("/usr/local/bin/sc")
+	if !strings.Contains(gotGeneric, scReleasesURL) || !strings.Contains(gotGeneric, brewSCUpdateCommand) {
+		t.Fatalf("expected releases URL with brew note for generic path, got %q", gotGeneric)
 	}
 }

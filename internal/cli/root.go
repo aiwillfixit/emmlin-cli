@@ -36,6 +36,9 @@ func Execute(args []string) error {
 		return err
 	case "sync":
 		err = runSync(args[1:])
+		if err == nil {
+			maybeNotifySCUpdate(loadConfiguredSCPath(), updateCheckTTL)
+		}
 	case "candles":
 		err = runCandles(args[1:])
 	case "serve":

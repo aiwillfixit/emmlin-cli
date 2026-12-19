@@ -11,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiwillfixit/emmlin-cli/internal/config"
+	"github.com/aiwillfixit/emmlin-cli/internal/sc"
 )
 
 // Version is injected at release build time via -ldflags.
@@ -23,6 +26,10 @@ const (
 	curlUpdateCommand        = "curl -fsSL https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.sh | sh"
 	powershellUpdateCommand  = "irm https://raw.githubusercontent.com/aiwillfixit/emmlin-cli/main/install.ps1 | iex"
 	brewUpdateCommand        = "brew upgrade emmlin"
+	recommendedSCVersion     = "1.4.0"
+	githubLatestSCReleaseURL = "https://api.github.com/repos/ScalableCapital/scalable-cli/releases/latest"
+	brewSCUpdateCommand      = "brew upgrade scalablecapital/tap/sc"
+	scReleasesURL            = "https://github.com/ScalableCapital/scalable-cli/releases"
 )
 
 type updateCache struct {
@@ -36,6 +43,14 @@ func updateCachePath() string {
 		return ""
 	}
 	return filepath.Join(home, ".config", "emmlin", "update-check.json")
+}
+
+func scUpdateCachePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".config", "emmlin", "sc-update-check.json")
 }
 
 func loadUpdateCache(path string) (updateCache, bool) {
@@ -121,6 +136,87 @@ func suggestedUpdateCommand() string {
 		return curlUpdateCommand
 	}
 	return updateCommandForExecutable(exe)
+}
+
+func suggestedSCUpdateCommand(scBinPath string) string {
+	if runtime.GOOS == "windows" {
+		return "Download latest Windows ZIP from " + scReleasesURL
+	}
+	resolved := scBinPath
+	if scBinPath != "" {
+		if real, err := filepath.EvalSymlinks(scBinPath); err == nil {
+			resolved = real
+		}
+	}
+	lower := strings.ToLower(resolved)
+	if strings.Contains(lower, "/cellar/") || strings.Contains(lower, "/homebrew/") {
+		return brewSCUpdateCommand
+	}
+	return scReleasesURL + " (or: " + brewSCUpdateCommand + ")"
+}
+
+func loadConfiguredSCPath() string {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return ""
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		return ""
+	}
+	return cfg.SCPath
+}
+
+func checkSCUpdate(ctx context.Context, currentVersion string, ttl time.Duration) (latest string, outdated bool) {
+	if os.Getenv("EMMLIN_NO_UPDATE_CHECK") == "1" {
+		return "", false
+	}
+	if _, ok := parseSemver(currentVersion); !ok {
+		return "", false
+	}
+
+	cachePath := scUpdateCachePath()
+	now := time.Now().UTC()
+
+	if cached, ok := loadUpdateCache(cachePath); ok && isUpdateCacheFresh(cached, now, ttl) {
+		latest = cached.LatestVersion
+	} else {
+		fetchCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		defer cancel()
+		tag, err := fetchLatestReleaseVersion(fetchCtx, githubLatestSCReleaseURL)
+		if err == nil && tag != "" {
+			latest = tag
+			saveUpdateCache(cachePath, updateCache{CheckedAt: now, LatestVersion: latest})
+		} else if isNewerVersion(recommendedSCVersion, currentVersion) {
+			latest = formatVersion(recommendedSCVersion)
+		}
+	}
+
+	if latest == "" {
+		return "", false
+	}
+	return formatVersion(latest), isNewerVersion(latest, currentVersion)
+}
+
+func maybeNotifySCUpdate(scPath string, ttl time.Duration) {
+	if os.Getenv("EMMLIN_NO_UPDATE_CHECK") == "1" {
+		return
+	}
+	client := sc.New(scPath)
+	binPath, err := client.BinaryPath()
+	if err != nil {
+		return
+	}
+	caps, err := client.Capabilities()
+	if err != nil || caps.Version == "" {
+		return
+	}
+	latest, outdated := checkSCUpdate(context.Background(), caps.Version, ttl)
+	if !outdated {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nA newer Scalable CLI (sc) is available: %s (current: %s)\n", latest, formatVersion(caps.Version))
+	fmt.Fprintf(os.Stderr, "Update with:\n  %s\n", suggestedSCUpdateCommand(binPath))
 }
 
 func fetchLatestReleaseVersion(ctx context.Context, url string) (string, error) {
@@ -218,14 +314,32 @@ func runUpdate() error {
 	if err != nil {
 		fmt.Printf("could not check latest release: %v\n", err)
 		fmt.Printf("\nTo update manually, run:\n  %s\n", suggestedUpdateCommand())
-		return nil
-	}
-	saveUpdateCache(updateCachePath(), updateCache{CheckedAt: time.Now().UTC(), LatestVersion: latest})
-	fmt.Printf("latest release:  %s\n", formatVersion(latest))
-	if isNewerVersion(latest, Version) || Version == "dev" {
-		fmt.Printf("\nUpdate with:\n  %s\n", suggestedUpdateCommand())
 	} else {
-		fmt.Println("emmlin is already up to date.")
+		saveUpdateCache(updateCachePath(), updateCache{CheckedAt: time.Now().UTC(), LatestVersion: latest})
+		fmt.Printf("latest release:  %s\n", formatVersion(latest))
+		if isNewerVersion(latest, Version) || Version == "dev" {
+			fmt.Printf("\nUpdate with:\n  %s\n", suggestedUpdateCommand())
+		} else {
+			fmt.Println("emmlin is already up to date.")
+		}
+	}
+
+	scClient := sc.New(loadConfiguredSCPath())
+	if scBin, binErr := scClient.BinaryPath(); binErr == nil {
+		if caps, capErr := scClient.Capabilities(); capErr == nil && caps.Version != "" {
+			fmt.Printf("\nsc version:      %s\n", formatVersion(caps.Version))
+			scCtx, scCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer scCancel()
+			latestSC, outdated := checkSCUpdate(scCtx, caps.Version, 0)
+			if latestSC != "" {
+				fmt.Printf("latest sc:       %s\n", latestSC)
+			}
+			if outdated {
+				fmt.Printf("Update Scalable CLI with:\n  %s\n", suggestedSCUpdateCommand(scBin))
+			} else if latestSC != "" {
+				fmt.Println("Scalable CLI (sc) is already up to date.")
+			}
+		}
 	}
 	return nil
 }

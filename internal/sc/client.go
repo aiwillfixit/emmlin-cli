@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -25,6 +26,110 @@ type Client struct {
 	progressMu   sync.Mutex
 	resolveMu    sync.Mutex
 	resolvedPath string
+	capMu        sync.Mutex
+	capsLoaded   bool
+	caps         Capabilities
+}
+
+// Capabilities describes the locally reported version and commands of the `sc` CLI.
+type Capabilities struct {
+	Version  string
+	Commands map[string]bool
+}
+
+// Has reports whether the installed `sc` binary advertises the given command.
+func (caps Capabilities) Has(command string) bool {
+	if len(caps.Commands) == 0 {
+		return false
+	}
+	return caps.Commands[strings.TrimSpace(command)]
+}
+
+var semverPattern = regexp.MustCompile(`v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
+
+func parseVersionString(raw string) string {
+	match := semverPattern.FindString(strings.TrimSpace(raw))
+	return strings.TrimPrefix(match, "v")
+}
+
+func parseCapabilities(raw []byte) (Capabilities, error) {
+	data := unwrapDataEnvelope(json.RawMessage(raw))
+	var payload struct {
+		Version  string   `json:"version"`
+		Commands []string `json:"commands"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return Capabilities{}, err
+	}
+	cmds := make(map[string]bool, len(payload.Commands))
+	for _, cmd := range payload.Commands {
+		trimmed := strings.TrimSpace(cmd)
+		if trimmed != "" {
+			cmds[trimmed] = true
+		}
+	}
+	return Capabilities{
+		Version:  strings.TrimSpace(payload.Version),
+		Commands: cmds,
+	}, nil
+}
+
+// Capabilities inspects the installed `sc` binary locally (0 Scalable API calls)
+// and caches the result on the Client. Falls back to `sc --version` if `capabilities`
+// is unavailable on older binaries.
+func (c *Client) Capabilities() (Capabilities, error) {
+	c.capMu.Lock()
+	if c.capsLoaded {
+		caps := c.caps
+		c.capMu.Unlock()
+		return caps, nil
+	}
+	c.capMu.Unlock()
+
+	binPath, err := c.BinaryPath()
+	if err != nil {
+		return Capabilities{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var caps Capabilities
+	var capErr error
+
+	cmd := exec.CommandContext(ctx, binPath, "capabilities")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if runErr := cmd.Run(); runErr == nil {
+		caps, capErr = parseCapabilities(stdout.Bytes())
+	} else {
+		capErr = runErr
+	}
+
+	if capErr != nil || caps.Version == "" {
+		vCtx, vCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer vCancel()
+		vCmd := exec.CommandContext(vCtx, binPath, "--version")
+		var vOut, vErr bytes.Buffer
+		vCmd.Stdout = &vOut
+		vCmd.Stderr = &vErr
+		if runErr := vCmd.Run(); runErr == nil {
+			if v := parseVersionString(vOut.String() + "\n" + vErr.String()); v != "" {
+				caps.Version = v
+				capErr = nil
+			}
+		}
+	}
+
+	if capErr != nil {
+		return Capabilities{}, capErr
+	}
+
+	c.capMu.Lock()
+	c.caps = caps
+	c.capsLoaded = true
+	c.capMu.Unlock()
+	return caps, nil
 }
 
 func New(path string) *Client {
@@ -341,6 +446,9 @@ func extractQuoteItems(raw json.RawMessage) []json.RawMessage {
 // Quotes fetches consolidated batch quote snapshots (mid/bid/ask/spread) via sc v1.4+
 // for up to 100 distinct ISINs per command without requiring a Broker portfolio selection.
 func (c *Client) Quotes(isins []string) (json.RawMessage, error) {
+	if caps, err := c.Capabilities(); err == nil && len(caps.Commands) > 0 && !caps.Has("quotes") {
+		return nil, nil
+	}
 	seen := map[string]bool{}
 	clean := make([]string, 0, len(isins))
 	for _, raw := range isins {
@@ -414,6 +522,9 @@ func projectWealthEntry(meta wealthPortfolioMeta, overviewRaw json.RawMessage) m
 // Wealth fetches read-only Scalable Wealth portfolios & valuations (sc v1.4+).
 // Raw Wealth portfolio IDs are hashed locally before returning.
 func (c *Client) Wealth() (json.RawMessage, error) {
+	if caps, err := c.Capabilities(); err == nil && len(caps.Commands) > 0 && (!caps.Has("wealth.portfolios") || !caps.Has("wealth.overview")) {
+		return nil, nil
+	}
 	rawList, err := c.runJSON("wealth", "portfolios")
 	if err != nil {
 		return nil, err
@@ -511,6 +622,9 @@ func hasNonNullMatrix(data json.RawMessage) bool {
 
 // PerformanceMatrix fetches read-only monthly, quarterly & yearly returns for a security (sc v1.4+).
 func (c *Client) PerformanceMatrix(rawISIN string) (json.RawMessage, error) {
+	if caps, err := c.Capabilities(); err == nil && len(caps.Commands) > 0 && !caps.Has("broker.performance-matrix") {
+		return nil, nil
+	}
 	isin, ok := isValidISINCode(rawISIN)
 	if !ok {
 		return nil, fmt.Errorf("invalid ISIN %q", rawISIN)
@@ -528,6 +642,9 @@ func (c *Client) PerformanceMatrix(rawISIN string) (json.RawMessage, error) {
 
 // PerformanceMatrices fetches & caches (24h locally) performance matrices for up to 25 fresh holdings per sync.
 func (c *Client) PerformanceMatrices(isins []string) (json.RawMessage, error) {
+	if caps, err := c.Capabilities(); err == nil && len(caps.Commands) > 0 && !caps.Has("broker.performance-matrix") {
+		return nil, nil
+	}
 	seen := map[string]bool{}
 	cache := loadPerfMatrixCache()
 	now := time.Now().UTC()

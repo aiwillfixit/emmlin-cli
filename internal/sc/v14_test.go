@@ -108,3 +108,49 @@ func TestUnwrapDataEnvelopeAndHasNonNullMatrix(t *testing.T) {
 		t.Fatalf("expected null matrix to return false")
 	}
 }
+
+func TestParseCapabilities(t *testing.T) {
+	v13, err := parseCapabilities([]byte(`{"version":"1.3.0","commands":["whoami","broker.holdings","broker.quote","capabilities"]}`))
+	if err != nil {
+		t.Fatalf("parseCapabilities v1.3.0 failed: %v", err)
+	}
+	if v13.Version != "1.3.0" {
+		t.Fatalf("expected version 1.3.0, got %q", v13.Version)
+	}
+	if v13.Has("quotes") || v13.Has("wealth.portfolios") || v13.Has("wealth.overview") || v13.Has("broker.performance-matrix") {
+		t.Fatalf("v1.3.0 capabilities must not report v1.4.0 commands")
+	}
+	if !v13.Has("broker.holdings") {
+		t.Fatalf("expected v1.3.0 to report broker.holdings")
+	}
+
+	v14, err := parseCapabilities([]byte(`{"version":"1.4.0","commands":["quotes","wealth.portfolios","wealth.overview","broker.performance-matrix"]}`))
+	if err != nil {
+		t.Fatalf("parseCapabilities v1.4.0 failed: %v", err)
+	}
+	if v14.Version != "1.4.0" {
+		t.Fatalf("expected version 1.4.0, got %q", v14.Version)
+	}
+	for _, cmd := range []string{"quotes", "wealth.portfolios", "wealth.overview", "broker.performance-matrix"} {
+		if !v14.Has(cmd) {
+			t.Fatalf("expected v1.4.0 to report %s", cmd)
+		}
+	}
+
+	enveloped, err := parseCapabilities([]byte(`{"data":{"version":"1.4.0","commands":["quotes","broker.performance-matrix"]}}`))
+	if err != nil {
+		t.Fatalf("parseCapabilities enveloped failed: %v", err)
+	}
+	if enveloped.Version != "1.4.0" || !enveloped.Has("quotes") || !enveloped.Has("broker.performance-matrix") {
+		t.Fatalf("unexpected enveloped capabilities: %+v", enveloped)
+	}
+}
+
+func TestParseVersionString(t *testing.T) {
+	if got := parseVersionString("sc 1.3.0"); got != "1.3.0" {
+		t.Fatalf("expected 1.3.0, got %q", got)
+	}
+	if got := parseVersionString("scalable-cli v1.4.0-rc1\n"); got != "1.4.0-rc1" {
+		t.Fatalf("expected 1.4.0-rc1, got %q", got)
+	}
+}
