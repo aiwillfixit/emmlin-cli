@@ -435,6 +435,76 @@ func FetchCandlesForISIN(cfg config.Config, client *sc.Client, rawISIN string) (
 	return out.Stored, nil
 }
 
+// DescribeSyncError maps a failed sync into a stable code plus the message the UI can show.
+// Codes are part of the POST /v1/sync/result contract.
+func DescribeSyncError(err error) (code, message string) {
+	if err == nil {
+		return "ok", ""
+	}
+	message = trimSyncMessage(err.Error())
+	switch {
+	case errors.Is(err, sc.ErrNotLoggedIn):
+		return "sc_not_logged_in", message
+	case errors.Is(err, sc.ErrMacLocked):
+		return "sc_mac_locked", message
+	case errors.Is(err, sc.ErrBinaryNotFound):
+		return "sc_binary_missing", message
+	case errors.Is(err, ErrServerTokenInvalid):
+		return "emmlin_token_invalid", message
+	default:
+		return "sync_failed", message
+	}
+}
+
+func trimSyncMessage(msg string) string {
+	msg = strings.TrimSpace(msg)
+	if len(msg) > 500 {
+		return msg[:500]
+	}
+	return msg
+}
+
+// ReportSyncResult tells the Emmlin server whether the local Scalable session can sync.
+// A failure here must not hide the original sync error; callers log and continue.
+func ReportSyncResult(cfg config.Config, ok bool, code, message string) error {
+	if strings.TrimSpace(cfg.ServerURL) == "" || strings.TrimSpace(cfg.APIToken) == "" {
+		return nil
+	}
+	baseURL, err := httpclient.ValidateServerURL(cfg.ServerURL)
+	if err != nil {
+		return err
+	}
+	payload := struct {
+		OK      bool   `json:"ok"`
+		Code    string `json:"code"`
+		Message string `json:"message,omitempty"`
+	}{
+		OK:      ok,
+		Code:    code,
+		Message: trimSyncMessage(message),
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/sync/result", bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
+
+	resp, err := httpclient.New(10 * time.Second).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("server returned %s on /v1/sync/result", resp.Status)
+	}
+	return nil
+}
+
 func countArray(raw json.RawMessage, _ ...string) int {
 	var root any
 	if err := json.Unmarshal(raw, &root); err != nil {

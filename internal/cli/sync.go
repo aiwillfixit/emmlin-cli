@@ -101,6 +101,7 @@ func runSync(args []string) error {
 
 	result, err := syncer.RunWithProgress(cfg, sc.New(cfg.SCPath), rep)
 	if err != nil {
+		reportSyncFailure(cfg, err)
 		return err
 	}
 
@@ -118,4 +119,11 @@ func runSync(args []string) error {
 		fmt.Fprintf(os.Stderr, "\nTip: Check your tax country, allowance, church tax & tariff once so net-sale and tax values are accurate:\n  %s\n", settingsURL)
 	}
 	return nil
+}
+
+func reportSyncFailure(cfg config.Config, err error) {
+	code, message := syncer.DescribeSyncError(err)
+	if repErr := syncer.ReportSyncResult(cfg, false, code, message); repErr != nil {
+		fmt.Fprintf(os.Stderr, "could not report sync status: %v\n", repErr)
+	}
 }

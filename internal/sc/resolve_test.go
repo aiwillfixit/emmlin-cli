@@ -72,7 +72,7 @@ func TestResolveBinaryFallsBackToHomeLocalBin(t *testing.T) {
 }
 
 func TestClassifySCErrorDistinguishesAuthAndMacLocked(t *testing.T) {
-	authErr := classifySCError([]string{"whoami"}, "Not logged in. Please run `sc login` first.", errors.New("exit status 1"))
+	authErr := classifySCError([]string{"whoami"}, "No active session. Run 'sc login'.", errors.New("exit status 1"))
 	if !errors.Is(authErr, ErrNotLoggedIn) {
 		t.Fatalf("expected ErrNotLoggedIn, got: %v", authErr)
 	}
