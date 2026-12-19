@@ -77,7 +77,10 @@ func TestSuggestedSCUpdateCommand(t *testing.T) {
 		}
 		return
 	}
-	if got := suggestedSCUpdateCommand("/opt/homebrew/Cellar/sc/1.3.0/bin/sc"); got != brewSCUpdateCommand {
+	if brewSCUpdateCommand != "brew upgrade scalablecapital/tap/scalable-cli" {
+		t.Fatalf("expected scalable-cli formula in brewSCUpdateCommand, got %q", brewSCUpdateCommand)
+	}
+	if got := suggestedSCUpdateCommand("/opt/homebrew/Cellar/scalable-cli/1.3.0/bin/sc"); got != brewSCUpdateCommand {
 		t.Fatalf("expected brew upgrade command for Cellar sc path, got %q", got)
 	}
 	if got := suggestedSCUpdateCommand("/opt/homebrew/bin/sc"); got != brewSCUpdateCommand {
