@@ -106,3 +106,14 @@ func TestDescribeAndReportNotLoggedIn(t *testing.T) {
 		t.Fatalf("body=%v", got)
 	}
 }
+
+func TestDescribeRefreshRetryableIsNotLoggedOut(t *testing.T) {
+	err := fmt.Errorf("%w: sc whoami: transient DNS failure", sc.ErrRefreshRetryable)
+	code, message := DescribeSyncError(err)
+	if code != "sc_session_unavailable" {
+		t.Fatalf("expected sc_session_unavailable, got %q", code)
+	}
+	if !strings.Contains(message, "transient DNS failure") {
+		t.Fatalf("unexpected message=%q", message)
+	}
+}

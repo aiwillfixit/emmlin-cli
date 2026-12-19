@@ -136,7 +136,7 @@ func runServe(args []string) error {
 		lastAttempt = time.Now().UTC().Round(0)
 		result, err := syncer.Run(cfg, client)
 		if err != nil {
-			if isMacLockedError(err) {
+			if isMacLockedError(err) || errors.Is(err, sc.ErrRefreshRetryable) {
 				retryBackoff = lockedRetryBackoff
 			} else {
 				retryBackoff = errorRetryBackoff
@@ -198,8 +198,10 @@ func runServe(args []string) error {
 			nowWall := time.Now().UTC().Round(0)
 			if !lastSync.IsZero() && nowWall.Sub(lastSync) < cooldown {
 				wait := (cooldown - nowWall.Sub(lastSync)).Round(time.Second)
-				fmt.Fprintf(os.Stderr, "%s ignoring remote sync trigger (client cooldown: %s remaining)\n",
-					time.Now().Format(time.RFC3339), wait)
+				msg := fmt.Sprintf("rate limit: local sync cooldown active (%s remaining)", wait)
+				fmt.Fprintf(os.Stderr, "%s ignoring remote sync trigger (%s)\n",
+					time.Now().Format(time.RFC3339), msg)
+				postStatus(false, "sync_failed", msg, true)
 				continue
 			}
 			doSync("remote")

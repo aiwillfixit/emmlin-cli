@@ -105,9 +105,12 @@ type payload struct {
 	Transactions   json.RawMessage    `json:"transactions,omitempty"`
 	Chart          json.RawMessage    `json:"chart,omitempty"`
 	Candles        json.RawMessage    `json:"candlesticks,omitempty"`
-	Overnight      json.RawMessage    `json:"overnight,omitempty"`
-	SavingsPlans   json.RawMessage    `json:"savings_plans,omitempty"`
-	Watchlist      json.RawMessage    `json:"watchlist,omitempty"`
+	Overnight           json.RawMessage    `json:"overnight,omitempty"`
+	SavingsPlans        json.RawMessage    `json:"savings_plans,omitempty"`
+	Watchlist           json.RawMessage    `json:"watchlist,omitempty"`
+	Quotes              json.RawMessage    `json:"quotes,omitempty"`
+	Wealth              json.RawMessage    `json:"wealth,omitempty"`
+	PerformanceMatrices json.RawMessage    `json:"performance_matrices,omitempty"`
 }
 
 func Run(cfg config.Config, client *sc.Client) (Result, error) {
@@ -146,6 +149,8 @@ func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result
 			rep.Fail("Scalable CLI (sc) not found — install `sc` or set `sc_path` in config.yaml")
 		case errors.Is(identErr, sc.ErrMacLocked):
 			rep.Fail("Mac is locked (Secure Enclave unavailable) — unlock your Mac and retry")
+		case errors.Is(identErr, sc.ErrRefreshRetryable):
+			rep.Fail("Scalable session refresh temporarily unavailable (network/keyring) — will retry")
 		case errors.Is(identErr, sc.ErrNotLoggedIn):
 			rep.Fail("Scalable CLI (sc) not logged in — run `sc login --local-read-only`")
 		default:
@@ -199,6 +204,10 @@ func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result
 	if watchlistErr != nil {
 		watchlist = nil
 	}
+	wealth, wealthErr := client.Wealth()
+	if wealthErr != nil {
+		wealth = nil
+	}
 	watchlistIsins := sc.WatchlistISINs(watchlist)
 	rep.Done(fmt.Sprintf("History, overnight, savings plans & watchlist loaded (%d watchlist)", len(watchlistIsins)))
 
@@ -215,6 +224,14 @@ func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result
 
 	holdingIsins := sc.HoldingISINs(holdings)
 	isins := mergeUniqueISINs(holdingIsins, watchlistIsins)
+	quotes, quotesErr := client.Quotes(isins)
+	if quotesErr != nil {
+		quotes = nil
+	}
+	perfMatrices, perfErr := client.PerformanceMatrices(holdingIsins)
+	if perfErr != nil {
+		perfMatrices = nil
+	}
 	byTimeframe := map[string][]string{
 		"three_months": isins,
 		"one_year":     isins,
@@ -252,9 +269,12 @@ func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result
 		Transactions:   txs,
 		Chart:          chart,
 		Candles:        candles,
-		Overnight:      overnight,
-		SavingsPlans:   plans,
-		Watchlist:      watchlist,
+		Overnight:           overnight,
+		SavingsPlans:        plans,
+		Watchlist:           watchlist,
+		Quotes:              quotes,
+		Wealth:              wealth,
+		PerformanceMatrices: perfMatrices,
 	}
 
 	if cfg.ServerURL == "" || cfg.APIToken == "" {
@@ -407,9 +427,14 @@ func FetchCandlesForISIN(cfg config.Config, client *sc.Client, rawISIN string) (
 	if err != nil {
 		return 0, err
 	}
+	perfMatrix, _ := client.PerformanceMatrix(isin)
 	body, err := json.Marshal(struct {
-		Candlesticks json.RawMessage `json:"candlesticks"`
-	}{Candlesticks: candles})
+		Candlesticks      json.RawMessage `json:"candlesticks"`
+		PerformanceMatrix json.RawMessage `json:"performance_matrix,omitempty"`
+	}{
+		Candlesticks:      candles,
+		PerformanceMatrix: perfMatrix,
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -447,6 +472,8 @@ func DescribeSyncError(err error) (code, message string) {
 		return "sc_not_logged_in", message
 	case errors.Is(err, sc.ErrMacLocked):
 		return "sc_mac_locked", message
+	case errors.Is(err, sc.ErrRefreshRetryable):
+		return "sc_session_unavailable", message
 	case errors.Is(err, sc.ErrBinaryNotFound):
 		return "sc_binary_missing", message
 	case errors.Is(err, ErrServerTokenInvalid):
