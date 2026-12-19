@@ -28,7 +28,7 @@ const (
 	brewUpdateCommand        = "brew upgrade emmlin"
 	recommendedSCVersion     = "1.4.0"
 	githubLatestSCReleaseURL = "https://api.github.com/repos/ScalableCapital/scalable-cli/releases/latest"
-	brewSCUpdateCommand      = "brew upgrade scalablecapital/tap/sc"
+	brewSCUpdateCommand      = "brew upgrade scalablecapital/tap/scalable-cli"
 	scReleasesURL            = "https://github.com/ScalableCapital/scalable-cli/releases"
 )
 

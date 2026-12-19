@@ -164,7 +164,7 @@ func resolveBinaryWith(envOverride, configured, homeDir string) (string, error) 
 		}
 	}
 
-	installHint := "Install it via `brew install scalablecapital/tap/sc` (https://github.com/ScalableCapital/scalable-cli)"
+	installHint := "Install it via `brew install scalablecapital/tap/scalable-cli` (https://github.com/ScalableCapital/scalable-cli)"
 	if runtime.GOOS == "windows" {
 		installHint = "Download `scalable-cli.exe` from https://github.com/ScalableCapital/scalable-cli/releases and add it to PATH"
 	}
