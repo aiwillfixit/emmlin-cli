@@ -21,14 +21,50 @@ import (
 
 // Client wraps the official Scalable CLI binary (sc).
 type Client struct {
-	Path         string
-	OnProgress   func(msg string)
-	progressMu   sync.Mutex
-	resolveMu    sync.Mutex
-	resolvedPath string
-	capMu        sync.Mutex
-	capsLoaded   bool
-	caps         Capabilities
+	Path                string
+	PortfolioIDOverride string
+	OnProgress          func(msg string)
+	progressMu          sync.Mutex
+	resolveMu           sync.Mutex
+	resolvedPath        string
+	capMu               sync.Mutex
+	capsLoaded          bool
+	caps                Capabilities
+}
+
+// WithPortfolioID returns a Client targeting a specific broker portfolio (e.g. a Junior depot)
+// via `--portfolio-id`, reusing the resolved binary path and cached capabilities.
+func (c *Client) WithPortfolioID(id string) *Client {
+	c.resolveMu.Lock()
+	resolved := c.resolvedPath
+	c.resolveMu.Unlock()
+	c.capMu.Lock()
+	capsLoaded := c.capsLoaded
+	caps := c.caps
+	c.capMu.Unlock()
+	return &Client{
+		Path:                c.Path,
+		PortfolioIDOverride: strings.TrimSpace(id),
+		OnProgress:          c.OnProgress,
+		resolvedPath:        resolved,
+		capsLoaded:          capsLoaded,
+		caps:                caps,
+	}
+}
+
+func (c *Client) brokerArgs(sub ...string) []string {
+	args := make([]string, 0, len(sub)+3)
+	args = append(args, "broker")
+	args = append(args, sub...)
+	if id := strings.TrimSpace(c.PortfolioIDOverride); id != "" {
+		args = append(args, "--portfolio-id", id)
+	}
+	return args
+}
+
+// HashPortfolioID locally SHA-256 hashes a raw broker portfolio ID so it never leaves the device.
+func HashPortfolioID(rawID string) string {
+	return hashIdentifier("portfolio", rawID)
 }
 
 // Capabilities describes the locally reported version and commands of the `sc` CLI.
@@ -394,7 +430,7 @@ func isUnrecognizedSCFlag(err error) bool {
 
 func (c *Client) Holdings() (json.RawMessage, error) {
 	if caps, err := c.Capabilities(); err == nil && versionAtLeast(caps.Version, 1, 5) {
-		raw, ytdErr := c.runJSON("broker", "holdings", "--include-year-to-date")
+		raw, ytdErr := c.runJSON(c.brokerArgs("holdings", "--include-year-to-date")...)
 		if ytdErr == nil {
 			return raw, nil
 		}
@@ -402,22 +438,22 @@ func (c *Client) Holdings() (json.RawMessage, error) {
 			return nil, ytdErr
 		}
 	}
-	return c.runJSON("broker", "holdings")
+	return c.runJSON(c.brokerArgs("holdings")...)
 }
 
 func (c *Client) Overview() (json.RawMessage, error) {
-	return c.runJSON("broker", "overview")
+	return c.runJSON(c.brokerArgs("overview")...)
 }
 
 func (c *Client) CashBreakdown() (json.RawMessage, error) {
-	return c.runJSON("broker", "cash-breakdown")
+	return c.runJSON(c.brokerArgs("cash-breakdown")...)
 }
 
 func (c *Client) PortfolioChart(timeframe string) (json.RawMessage, error) {
 	if timeframe == "" {
 		timeframe = "1y"
 	}
-	return c.runJSON("broker", "chart", "--timeframe", timeframe)
+	return c.runJSON(c.brokerArgs("chart", "--timeframe", timeframe)...)
 }
 
 const (
@@ -1259,12 +1295,12 @@ func (c *Client) overnightTransactions() []map[string]any {
 }
 
 func (c *Client) SavingsPlans() (json.RawMessage, error) {
-	return c.runJSON("broker", "savings-plans")
+	return c.runJSON(c.brokerArgs("savings-plans")...)
 }
 
 // Watchlist reads the broker watchlist strictly read-only (never calls add/remove).
 func (c *Client) Watchlist() (json.RawMessage, error) {
-	return c.runJSON("broker", "watchlist", "--include-year-to-date")
+	return c.runJSON(c.brokerArgs("watchlist", "--include-year-to-date")...)
 }
 
 func (c *Client) allTransactions() ([]map[string]any, []map[string]any, error) {
@@ -1274,7 +1310,7 @@ func (c *Client) allTransactions() ([]map[string]any, []map[string]any, error) {
 	cryptoCursor := ""
 	seen := map[string]bool{}
 	for page := 0; page < 40; page++ {
-		args := []string{"broker", "transactions", "--page-size", "100"}
+		args := c.brokerArgs("transactions", "--page-size", "100")
 		if cursor != "" {
 			args = append(args, "--cursor", cursor)
 		}
@@ -1373,7 +1409,7 @@ func (c *Client) attachOrderFees(items []map[string]any) {
 			id, _ := item["id"].(string)
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			raw, err := c.runJSONContext(ctx, "broker", "transaction", "details", "--transaction-id", id)
+			raw, err := c.runJSONContext(ctx, c.brokerArgs("transaction", "details", "--transaction-id", id)...)
 			mu.Lock()
 			completed++
 			done := completed

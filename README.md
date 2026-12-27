@@ -112,6 +112,33 @@ You don't have to take our word for it. The entire CLI is intentionally small (~
 - `sc retirement overview [--product-id <id>] --json` _(v1.5+, read-only Standard/Self-Directed Retirement overview; product ID hashed locally)_
 - `sc overnight --json` & `sc overnight transactions --page-size 100 --json`
 
+## Multi-Portfolio & Scalable Junior Depots
+
+Scalable Capital's `sc broker portfolios` discovery currently lists only `SINGLE` personal portfolios and hides **Junior depots**. However, the official `sc` CLI natively supports reading them via `--portfolio-id <PORTFOLIO_ID>`.
+
+You can add one or more Junior (or secondary) depots locally — `emmlin` keeps the raw `portfolioId` strictly on your machine and uploads only a local SHA-256 hash + your chosen label:
+
+1. Open the Scalable web app in your browser and switch to the **Junior depot** (or secondary broker depot).
+2. Copy the **`portfolioId`** value from the URL bar (e.g. `https://de.scalable.capital/broker?portfolioId=AbCdEf1234567890GhIjKl` → copy only `AbCdEf1234567890GhIjKl`).
+3. Register it locally (use a nickname instead of your child's full name if you prefer):
+   ```bash
+   emmlin portfolio add AbCdEf1234567890GhIjKl --label "Junior 1" --kind junior
+   ```
+   _(For a second personal depot use `--kind broker`.)_
+4. Run a sync:
+   ```bash
+   emmlin sync
+   ```
+
+Manage configured extra portfolios anytime:
+
+```bash
+emmlin portfolio list
+emmlin portfolio remove "Junior 1"   # or remove by portfolioId
+```
+
+> **Privacy & Leaderboard isolation:** Raw `portfolioId` values are stored with `0600` permissions in `~/.config/emmlin/config.yaml` and never leave your device. In the Emmlin web app, extra portfolios appear in the sidebar switcher, stay completely excluded from public leaderboards, and support per-depot tax settings (e.g. own 1,000 € allowance or **NV-Bescheinigung / 0 % tax-exempt**).
+
 ## Sync Modes: Scheduled (Default) vs. Live (`--live`) — Pros & Cons
 
 `emmlin` supports two background sync modes. **Scheduled mode is the default**; **Live mode is strictly opt-in**.
@@ -136,6 +163,8 @@ You don't have to take our word for it. The entire CLI is intentionally small (~
 | :------------------------------------------------ | :----------------------------------------------------------------------------------------------------- |
 | `emmlin login [--server URL]`                     | Link this device to your Emmlin account via browser approval                                           |
 | `emmlin sync`                                     | Run a single read-only sync and upload to Emmlin                                                       |
+| `emmlin portfolio add <ID> [--label NAME] [--kind junior\|broker]` | Add an extra read-only depot (e.g. Scalable Junior) locally (ID stays local & SHA-256 hashed) |
+| `emmlin portfolio list` / `remove <ID\|NAME>`     | List or remove configured extra portfolios                                                             |
 | `emmlin candles <ISIN>`                           | Fetch and upload read-only candlesticks for a single ISIN (e.g. a previously sold stock)               |
 | `emmlin status`                                   | Show local config, live Emmlin auth check, resolved `sc` binary path, read-only session, and last sync |
 | `emmlin autostart install [--interval 2h]`        | Install scheduled one-shot background sync (default, no persistent connection)                         |

@@ -224,3 +224,21 @@ func TestVersionAtLeast(t *testing.T) {
 		}
 	}
 }
+
+func TestWithPortfolioIDAndHashPortfolioID(t *testing.T) {
+	base := New("sc")
+	sub := base.WithPortfolioID("AbCdEf1234567890GhIjKl")
+	args := sub.brokerArgs("holdings", "--include-year-to-date")
+	got := strings.Join(args, " ")
+	want := "broker holdings --include-year-to-date --portfolio-id AbCdEf1234567890GhIjKl"
+	if got != want {
+		t.Fatalf("brokerArgs = %q, want %q", got, want)
+	}
+	if base.PortfolioIDOverride != "" {
+		t.Fatalf("WithPortfolioID must not mutate parent client")
+	}
+	hash := HashPortfolioID("AbCdEf1234567890GhIjKl")
+	if len(hash) != 64 || strings.Contains(hash, "AbCdEf1234567890GhIjKl") {
+		t.Fatalf("unexpected portfolio hash %q", hash)
+	}
+}
