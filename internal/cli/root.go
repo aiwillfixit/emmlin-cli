@@ -39,6 +39,8 @@ func Execute(args []string) error {
 		if err == nil {
 			maybeNotifySCUpdate(loadConfiguredSCPath(), updateCheckTTL)
 		}
+	case "portfolio":
+		err = runPortfolio(args[1:])
 	case "candles":
 		err = runCandles(args[1:])
 	case "serve":
@@ -63,6 +65,7 @@ Usage:
   emmlin init              Create local config manually
   emmlin status            Show sc session + last sync
   emmlin sync              Pull broker data and upload to server
+  emmlin portfolio         Manage extra read-only portfolios (e.g. Junior depots)
   emmlin candles <ISIN>    Fetch and upload candlesticks for a single ISIN
   emmlin serve [--live]    Run periodic sync daemon in foreground (optional --live remote trigger)
   emmlin autostart         Manage background sync (scheduled timer or opt-in --live daemon)

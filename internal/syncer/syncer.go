@@ -97,8 +97,11 @@ func (noopReporter) Done(string)   {}
 func (noopReporter) Fail(string)   {}
 
 type payload struct {
-	SyncedAt       time.Time          `json:"synced_at"`
-	BrokerIdentity *sc.BrokerIdentity `json:"broker_identity,omitempty"`
+	SyncedAt            time.Time          `json:"synced_at"`
+	PortfolioKey        string             `json:"portfolio_key,omitempty"`
+	PortfolioLabel      string             `json:"portfolio_label,omitempty"`
+	PortfolioKind       string             `json:"portfolio_kind,omitempty"`
+	BrokerIdentity      *sc.BrokerIdentity `json:"broker_identity,omitempty"`
 	Overview       json.RawMessage    `json:"overview,omitempty"`
 	Cash           json.RawMessage    `json:"cash_breakdown,omitempty"`
 	Holdings       json.RawMessage    `json:"holdings,omitempty"`
@@ -297,6 +300,133 @@ func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result
 	}
 	result.Uploaded = true
 	rep.Done(fmt.Sprintf("Uploaded to %s (%.1fs)", cfg.ServerURL, time.Since(uploadStart).Seconds()))
+
+	seenMarketIsins := map[string]bool{}
+	for _, isin := range isins {
+		seenMarketIsins[isin] = true
+	}
+	for idx, ep := range cfg.ExtraPortfolios {
+		if idx >= 10 {
+			break
+		}
+		epID, idErr := config.ValidatePortfolioID(ep.ID)
+		if idErr != nil {
+			rep.Fail(fmt.Sprintf("Skipping extra portfolio %q: %v", ep.Label, idErr))
+			continue
+		}
+		epLabel := strings.TrimSpace(ep.Label)
+		if epLabel == "" {
+			epLabel = "Junior-Depot"
+		}
+		epKind := strings.ToLower(strings.TrimSpace(ep.Kind))
+		if epKind != "broker" {
+			epKind = "junior"
+		}
+
+		subClient := client.WithPortfolioID(epID)
+		rep.Update(fmt.Sprintf("Syncing extra portfolio %q…", epLabel))
+		subOverview, subOvErr := subClient.Overview()
+		if subOvErr != nil {
+			rep.Fail(fmt.Sprintf("Extra portfolio %q overview failed: %v", epLabel, subOvErr))
+			continue
+		}
+		subCash, subCashErr := subClient.CashBreakdown()
+		if subCashErr != nil {
+			subCash = nil
+		}
+		subHoldings, subHoldErr := subClient.Holdings()
+		if subHoldErr != nil {
+			rep.Fail(fmt.Sprintf("Extra portfolio %q holdings failed: %v", epLabel, subHoldErr))
+			continue
+		}
+		subChart, subChartErr := subClient.PortfolioChart("max")
+		if subChartErr != nil {
+			subChart = nil
+		}
+		subPlans, subPlansErr := subClient.SavingsPlans()
+		if subPlansErr != nil {
+			subPlans = nil
+		}
+		subWatchlist, subWlErr := subClient.Watchlist()
+		if subWlErr != nil {
+			subWatchlist = nil
+		}
+		subTxs, subTxErr := subClient.Transactions()
+		if subTxErr != nil {
+			rep.Fail(fmt.Sprintf("Extra portfolio %q transactions failed: %v", epLabel, subTxErr))
+			continue
+		}
+
+		subHoldingIsins := sc.HoldingISINs(subHoldings)
+		subWlIsins := sc.WatchlistISINs(subWatchlist)
+		subIsins := mergeUniqueISINs(subHoldingIsins, subWlIsins)
+
+		subQuotes, subQuotesErr := subClient.Quotes(subIsins)
+		if subQuotesErr != nil {
+			subQuotes = nil
+		}
+		var freshPerfIsins []string
+		var freshCandleIsins []string
+		for _, isin := range subHoldingIsins {
+			if !seenMarketIsins[isin] {
+				freshPerfIsins = append(freshPerfIsins, isin)
+			}
+		}
+		for _, isin := range subIsins {
+			if !seenMarketIsins[isin] {
+				freshCandleIsins = append(freshCandleIsins, isin)
+				seenMarketIsins[isin] = true
+			}
+		}
+		var subPerf json.RawMessage
+		if len(freshPerfIsins) > 0 {
+			if pm, pmErr := subClient.PerformanceMatrices(freshPerfIsins); pmErr == nil {
+				subPerf = pm
+			}
+		}
+		var subCandles json.RawMessage
+		if len(freshCandleIsins) > 0 {
+			subTf := map[string][]string{
+				"three_months": freshCandleIsins,
+				"one_year":     freshCandleIsins,
+				"max":          freshCandleIsins,
+			}
+			for _, tf := range []string{"three_months", "one_year", "max"} {
+				if remoteNeeded, ok := fetchNeededCandles(cfg, freshCandleIsins, tf, false); ok {
+					subTf[tf] = remoteNeeded
+				}
+			}
+			if cRaw, cErr := subClient.CandlesForTimeframes(subTf); cErr == nil {
+				subCandles = cRaw
+			}
+		}
+
+		subBody := payload{
+			SyncedAt:            time.Now().UTC(),
+			PortfolioKey:        sc.HashPortfolioID(epID),
+			PortfolioLabel:      epLabel,
+			PortfolioKind:       epKind,
+			Overview:            subOverview,
+			Cash:                subCash,
+			Holdings:            subHoldings,
+			Transactions:        subTxs,
+			Chart:               subChart,
+			Candles:             subCandles,
+			SavingsPlans:        subPlans,
+			Watchlist:           subWatchlist,
+			Quotes:              subQuotes,
+			PerformanceMatrices: subPerf,
+		}
+		if err := upload(cfg, subBody); err != nil {
+			rep.Fail(fmt.Sprintf("Extra portfolio %q upload failed: %v", epLabel, err))
+			continue
+		}
+		subHoldingsCount := countArray(subHoldings, "holdings", "data")
+		subTxCount := countArray(subTxs, "transactions", "data")
+		result.Holdings += subHoldingsCount
+		result.Transactions += subTxCount
+		rep.Done(fmt.Sprintf("Extra portfolio %q synced (%d holdings, %d transactions)", epLabel, subHoldingsCount, subTxCount))
+	}
 	return result, nil
 }
 

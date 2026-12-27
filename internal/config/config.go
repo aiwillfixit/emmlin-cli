@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -20,12 +21,41 @@ func DefaultSCBinary() string {
 	return "sc"
 }
 
+// ExtraPortfolio configures an additional read-only broker portfolio (e.g. a Scalable Junior depot)
+// queried via `sc ... --portfolio-id <ID>`. The raw ID stays local and is SHA-256 hashed before upload.
+type ExtraPortfolio struct {
+	ID    string `yaml:"id"`
+	Label string `yaml:"label"`
+	Kind  string `yaml:"kind,omitempty"` // "junior" (default) or "broker"
+}
+
 type Config struct {
-	ServerURL    string     `yaml:"server_url"`
-	APIToken     string     `yaml:"api_token"`
-	SCPath       string     `yaml:"sc_path"`
-	SyncInterval string     `yaml:"sync_interval"`
-	LastSyncAt   *time.Time `yaml:"last_sync_at,omitempty"`
+	ServerURL       string           `yaml:"server_url"`
+	APIToken        string           `yaml:"api_token"`
+	SCPath          string           `yaml:"sc_path"`
+	SyncInterval    string           `yaml:"sync_interval"`
+	LastSyncAt      *time.Time       `yaml:"last_sync_at,omitempty"`
+	ExtraPortfolios []ExtraPortfolio `yaml:"extra_portfolios,omitempty"`
+}
+
+var portfolioIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
+
+// ValidatePortfolioID verifies a Scalable portfolio ID format (alphanumeric, _ or -, 6..64 chars).
+func ValidatePortfolioID(raw string) (string, error) {
+	clean := strings.TrimSpace(raw)
+	if !portfolioIDPattern.MatchString(clean) {
+		return "", fmt.Errorf("invalid portfolio ID %q (expected 6-64 characters: A-Z, a-z, 0-9, _ or -)", raw)
+	}
+	return clean, nil
+}
+
+// MaskPortfolioID masks a Scalable portfolio ID for safe terminal output.
+func MaskPortfolioID(id string) string {
+	clean := strings.TrimSpace(id)
+	if len(clean) <= 8 {
+		return "****"
+	}
+	return clean[:4] + "…" + clean[len(clean)-3:]
 }
 
 func Default() Config {
