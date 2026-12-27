@@ -356,7 +356,52 @@ func parsePortfolioID(raw json.RawMessage) string {
 	return ""
 }
 
+func versionAtLeast(raw string, wantMajor, wantMinor int) bool {
+	clean := parseVersionString(raw)
+	if clean == "" {
+		return false
+	}
+	if idx := strings.IndexAny(clean, "-+"); idx >= 0 {
+		clean = clean[:idx]
+	}
+	parts := strings.Split(clean, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(parts[0], "%d", &major); err != nil {
+		return false
+	}
+	if _, err := fmt.Sscanf(parts[1], "%d", &minor); err != nil {
+		return false
+	}
+	if major != wantMajor {
+		return major > wantMajor
+	}
+	return minor >= wantMinor
+}
+
+func isUnrecognizedSCFlag(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unexpected argument") ||
+		strings.Contains(lower, "unknown flag") ||
+		strings.Contains(lower, "unrecognized option") ||
+		strings.Contains(lower, "found argument")
+}
+
 func (c *Client) Holdings() (json.RawMessage, error) {
+	if caps, err := c.Capabilities(); err == nil && versionAtLeast(caps.Version, 1, 5) {
+		raw, ytdErr := c.runJSON("broker", "holdings", "--include-year-to-date")
+		if ytdErr == nil {
+			return raw, nil
+		}
+		if !isUnrecognizedSCFlag(ytdErr) {
+			return nil, ytdErr
+		}
+	}
 	return c.runJSON("broker", "holdings")
 }
 
@@ -378,6 +423,7 @@ func (c *Client) PortfolioChart(timeframe string) (json.RawMessage, error) {
 const (
 	quotesBatchSize        = 100
 	maxWealthPortfolios    = 10
+	maxRetirementAccounts  = 10
 	perfMatrixCacheTTL     = 24 * time.Hour
 	maxPerfMatrixFetchSync = 25
 )
@@ -563,6 +609,112 @@ func (c *Client) Wealth() (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.RawMessage(encoded), nil
+}
+
+func projectRetirementEntry(rawData json.RawMessage) map[string]any {
+	var parsed map[string]any
+	if err := json.Unmarshal(rawData, &parsed); err != nil {
+		return map[string]any{}
+	}
+	var rawProductID string
+	entry := map[string]any{}
+	if status, ok := parsed["status"].(string); ok && strings.TrimSpace(status) != "" {
+		entry["status"] = strings.TrimSpace(status)
+	}
+	if acc, ok := parsed["account"].(map[string]any); ok {
+		if id, ok := acc["product_id"].(string); ok {
+			rawProductID = id
+		}
+		for _, k := range []string{"display_name", "product_type", "account_opening_status", "state"} {
+			if v, exists := acc[k]; exists && v != nil {
+				entry[k] = v
+			}
+		}
+		// Privacy invariant: raw Scalable Retirement product IDs must never leave the local machine.
+		delete(acc, "product_id")
+		delete(acc, "id")
+	}
+	if rawProductID == "" {
+		if id, ok := parsed["product_id"].(string); ok {
+			rawProductID = id
+		}
+	}
+	if hash := hashIdentifier("retirement_product", rawProductID); hash != "" {
+		entry["product_id_hash"] = hash
+	}
+	for _, k := range []string{
+		"total_value_including_cash",
+		"invested_value",
+		"cash_balance",
+		"cash_available_to_invest",
+		"returns",
+		"withdrawal_plan",
+		"asset_allocation",
+	} {
+		if v, exists := parsed[k]; exists && v != nil {
+			entry[k] = v
+		}
+	}
+	return entry
+}
+
+// Retirement fetches read-only Scalable Retirement account overviews (sc v1.5+).
+// Raw Retirement product IDs are hashed locally before returning.
+func (c *Client) Retirement() (json.RawMessage, error) {
+	if caps, err := c.Capabilities(); err == nil && len(caps.Commands) > 0 && !caps.Has("retirement.overview") {
+		return nil, nil
+	}
+	raw, err := c.runJSON("retirement", "overview")
+	if err != nil {
+		return nil, err
+	}
+	data := unwrapDataEnvelope(raw)
+	var meta struct {
+		Status   string `json:"status"`
+		Accounts []struct {
+			ProductID string `json:"product_id"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil, err
+	}
+
+	switch meta.Status {
+	case "no_retirement_account":
+		return json.RawMessage(`{"accounts":[]}`), nil
+	case "overview", "account_opening":
+		encoded, err := json.Marshal(map[string]any{"accounts": []map[string]any{projectRetirementEntry(data)}})
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(encoded), nil
+	case "select_account":
+		out := make([]map[string]any, 0, len(meta.Accounts))
+		for _, acc := range meta.Accounts {
+			if len(out) >= maxRetirementAccounts {
+				break
+			}
+			id := strings.TrimSpace(acc.ProductID)
+			if id == "" {
+				continue
+			}
+			itemRaw, itemErr := c.runJSON("retirement", "overview", "--product-id", id)
+			if itemErr != nil {
+				if errors.Is(itemErr, ErrNotLoggedIn) || errors.Is(itemErr, ErrMacLocked) || isSCRateLimited(itemErr) {
+					break
+				}
+				continue
+			}
+			out = append(out, projectRetirementEntry(unwrapDataEnvelope(itemRaw)))
+		}
+		encoded, err := json.Marshal(map[string]any{"accounts": out})
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(encoded), nil
+	default:
+		return nil, nil
+	}
 }
 
 type perfMatrixCacheEntry struct {

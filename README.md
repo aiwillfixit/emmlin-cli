@@ -100,7 +100,7 @@ You don't have to take our word for it. The entire CLI is intentionally small (~
 - `sc broker portfolios --json` _(local SHA-256 hash only)_
 - `sc broker overview --json`
 - `sc broker cash-breakdown --json`
-- `sc broker holdings --json`
+- `sc broker holdings [--include-year-to-date] --json` _(`--include-year-to-date` enabled automatically on sc v1.5+)_
 - `sc broker transactions --page-size 100 --json` & `sc broker transaction details --transaction-id <id> --json`
 - `sc broker chart --timeframe max --json`
 - `sc broker candlesticks --isin <isin> --timeframe <tf> --json`
@@ -109,6 +109,7 @@ You don't have to take our word for it. The entire CLI is intentionally small (~
 - `sc quotes --isin <isins> --json` _(v1.4+, read-only batch quotes up to 100 ISINs for prices & spreads)_
 - `sc broker performance-matrix --isin <isin> --json` _(v1.4+, read-only monthly/quarterly/yearly returns, 24h local cache)_
 - `sc wealth portfolios --json` & `sc wealth overview --portfolio-id <id> --json` _(v1.4+, read-only valuation; portfolio ID hashed locally)_
+- `sc retirement overview [--product-id <id>] --json` _(v1.5+, read-only Standard/Self-Directed Retirement overview; product ID hashed locally)_
 - `sc overnight --json` & `sc overnight transactions --page-size 100 --json`
 
 ## Sync Modes: Scheduled (Default) vs. Live (`--live`) — Pros & Cons

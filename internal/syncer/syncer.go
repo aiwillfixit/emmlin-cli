@@ -110,6 +110,7 @@ type payload struct {
 	Watchlist           json.RawMessage    `json:"watchlist,omitempty"`
 	Quotes              json.RawMessage    `json:"quotes,omitempty"`
 	Wealth              json.RawMessage    `json:"wealth,omitempty"`
+	Retirement          json.RawMessage    `json:"retirement,omitempty"`
 	PerformanceMatrices json.RawMessage    `json:"performance_matrices,omitempty"`
 }
 
@@ -208,6 +209,10 @@ func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result
 	if wealthErr != nil {
 		wealth = nil
 	}
+	retirement, retErr := client.Retirement()
+	if retErr != nil {
+		retirement = nil
+	}
 	watchlistIsins := sc.WatchlistISINs(watchlist)
 	rep.Done(fmt.Sprintf("History, overnight, savings plans & watchlist loaded (%d watchlist)", len(watchlistIsins)))
 
@@ -274,6 +279,7 @@ func RunWithProgress(cfg config.Config, client *sc.Client, rep Reporter) (Result
 		Watchlist:           watchlist,
 		Quotes:              quotes,
 		Wealth:              wealth,
+		Retirement:          retirement,
 		PerformanceMatrices: perfMatrices,
 	}
 
@@ -474,6 +480,8 @@ func DescribeSyncError(err error) (code, message string) {
 		return "sc_mac_locked", message
 	case errors.Is(err, sc.ErrRefreshRetryable):
 		return "sc_session_unavailable", message
+	case errors.Is(err, sc.ErrBackendGraphQL):
+		return "sc_backend_error", message
 	case errors.Is(err, sc.ErrBinaryNotFound):
 		return "sc_binary_missing", message
 	case errors.Is(err, ErrServerTokenInvalid):

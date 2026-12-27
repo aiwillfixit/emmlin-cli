@@ -22,6 +22,8 @@ func TestIsNewerVersion(t *testing.T) {
 		{"v0.1.0", "0.1.0", false},
 		{"1.4.0", "1.3.0", true},
 		{"1.4.0", "1.4.0", false},
+		{"1.5.1", "1.4.0", true},
+		{"1.5.1", "1.5.1", false},
 		{"v0.1.0", "v0.2.0", false},
 		{"v0.1.0", "dev", false},
 		{"invalid", "0.1.0", false},
