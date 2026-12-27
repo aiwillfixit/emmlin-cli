@@ -75,6 +75,12 @@ func runServe(args []string) error {
 		return err
 	}
 
+	lock, err := acquireServeLock(path)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
 	rawInterval := cfg.SyncInterval
 	if strings.TrimSpace(*intervalFlag) != "" {
 		rawInterval = *intervalFlag
@@ -136,7 +142,7 @@ func runServe(args []string) error {
 		lastAttempt = time.Now().UTC().Round(0)
 		result, err := syncer.Run(cfg, client)
 		if err != nil {
-			if isMacLockedError(err) || errors.Is(err, sc.ErrRefreshRetryable) {
+			if isMacLockedError(err) || errors.Is(err, sc.ErrRefreshRetryable) || errors.Is(err, sc.ErrBackendGraphQL) {
 				retryBackoff = lockedRetryBackoff
 			} else {
 				retryBackoff = errorRetryBackoff

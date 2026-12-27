@@ -22,6 +22,8 @@ func TestIsNewerVersion(t *testing.T) {
 		{"v0.1.0", "0.1.0", false},
 		{"1.4.0", "1.3.0", true},
 		{"1.4.0", "1.4.0", false},
+		{"1.5.1", "1.4.0", true},
+		{"1.5.1", "1.5.1", false},
 		{"v0.1.0", "v0.2.0", false},
 		{"v0.1.0", "dev", false},
 		{"invalid", "0.1.0", false},
@@ -77,7 +79,10 @@ func TestSuggestedSCUpdateCommand(t *testing.T) {
 		}
 		return
 	}
-	if got := suggestedSCUpdateCommand("/opt/homebrew/Cellar/sc/1.3.0/bin/sc"); got != brewSCUpdateCommand {
+	if brewSCUpdateCommand != "brew upgrade scalablecapital/tap/scalable-cli" {
+		t.Fatalf("expected scalable-cli formula in brewSCUpdateCommand, got %q", brewSCUpdateCommand)
+	}
+	if got := suggestedSCUpdateCommand("/opt/homebrew/Cellar/scalable-cli/1.3.0/bin/sc"); got != brewSCUpdateCommand {
 		t.Fatalf("expected brew upgrade command for Cellar sc path, got %q", got)
 	}
 	if got := suggestedSCUpdateCommand("/opt/homebrew/bin/sc"); got != brewSCUpdateCommand {

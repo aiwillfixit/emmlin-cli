@@ -117,3 +117,14 @@ func TestDescribeRefreshRetryableIsNotLoggedOut(t *testing.T) {
 		t.Fatalf("unexpected message=%q", message)
 	}
 }
+
+func TestDescribeBackendGraphQL(t *testing.T) {
+	err := fmt.Errorf("%w: sc broker overview: INTERNAL_SERVER_ERROR", sc.ErrBackendGraphQL)
+	code, message := DescribeSyncError(err)
+	if code != "sc_backend_error" {
+		t.Fatalf("expected sc_backend_error, got %q", code)
+	}
+	if !strings.Contains(message, "INTERNAL_SERVER_ERROR") {
+		t.Fatalf("unexpected message=%q", message)
+	}
+}

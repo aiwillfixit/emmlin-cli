@@ -154,3 +154,73 @@ func TestParseVersionString(t *testing.T) {
 		t.Fatalf("expected 1.4.0-rc1, got %q", got)
 	}
 }
+
+func TestClassifySCErrorBackendGraphQL(t *testing.T) {
+	err := classifySCErrorWithCode([]string{"broker", "overview"}, "backend_graphql_error", "GraphQL INTERNAL_SERVER_ERROR", nil)
+	if !errors.Is(err, ErrBackendGraphQL) {
+		t.Fatalf("expected ErrBackendGraphQL, got: %v", err)
+	}
+	if errors.Is(err, ErrNotLoggedIn) {
+		t.Fatalf("backend_graphql_error must not be classified as ErrNotLoggedIn: %v", err)
+	}
+
+	err2 := classifySCErrorWithCode([]string{"broker", "holdings"}, "", "error: backend_graphql_error (try later)", nil)
+	if !errors.Is(err2, ErrBackendGraphQL) {
+		t.Fatalf("expected ErrBackendGraphQL from message, got: %v", err2)
+	}
+}
+
+func TestProjectRetirementEntryHashesAndStripsRawID(t *testing.T) {
+	raw := json.RawMessage(`{
+		"status": "overview",
+		"account": {
+			"product_id": "raw-ret-id-99999",
+			"id": "raw-ret-id-99999",
+			"display_name": "Standard Retirement",
+			"product_type": "STANDARD_RETIREMENT",
+			"account_opening_status": "ACCOUNT_OPENED",
+			"state": "INVESTED"
+		},
+		"total_value_including_cash": {"value": "15000.50", "currency_iso_code": "EUR", "source_updated_at": "2026-12-27T10:00:00Z"},
+		"invested_value": {"value": "14000.00", "currency_iso_code": "EUR", "source_updated_at": "2026-12-27T10:00:00Z"},
+		"cash_balance": "1000.50",
+		"returns": [{"timeframe": "YEAR_TO_DATE", "absolute_return": "1200.00", "relative_return": "0.087"}],
+		"withdrawal_plan": {"phase": "ACCUMULATION", "payout_start": "2055-01", "payout_end": "2075-01"}
+	}`)
+	entry := projectRetirementEntry(raw)
+	hash, _ := entry["product_id_hash"].(string)
+	if len(hash) != 64 {
+		t.Fatalf("expected 64-char sha256 hex hash, got %q", hash)
+	}
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	if strings.Contains(string(encoded), "raw-ret-id-99999") {
+		t.Fatalf("raw retirement product_id leaked into output: %s", string(encoded))
+	}
+	if entry["display_name"] != "Standard Retirement" || entry["product_type"] != "STANDARD_RETIREMENT" {
+		t.Fatalf("expected promoted account metadata, got: %+v", entry)
+	}
+}
+
+func TestVersionAtLeast(t *testing.T) {
+	cases := []struct {
+		raw   string
+		major int
+		minor int
+		want  bool
+	}{
+		{"1.5.0", 1, 5, true},
+		{"v1.5.1", 1, 5, true},
+		{"2.0.0", 1, 5, true},
+		{"1.4.0", 1, 5, false},
+		{"v1.3.0-rc1", 1, 5, false},
+		{"", 1, 5, false},
+	}
+	for _, tc := range cases {
+		if got := versionAtLeast(tc.raw, tc.major, tc.minor); got != tc.want {
+			t.Errorf("versionAtLeast(%q, %d, %d) = %v, want %v", tc.raw, tc.major, tc.minor, got, tc.want)
+		}
+	}
+}

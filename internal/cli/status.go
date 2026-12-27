@@ -69,7 +69,7 @@ func runStatus(_ []string) error {
 	if caps, capErr := client.Capabilities(); capErr == nil && caps.Version != "" {
 		fmt.Printf("sc version: %s\n", formatVersion(caps.Version))
 		if latestSC, outdated := checkSCUpdate(context.Background(), caps.Version, diagnosticUpdateCheckTTL); outdated {
-			fmt.Printf("sc update: %s available (adds live spreads, Wealth, performance matrix & more stable sessions)\n", latestSC)
+			fmt.Printf("sc update: %s available (adds Retirement, Holdings YTD, live spreads, Wealth, performance matrix & more stable sessions)\n", latestSC)
 			fmt.Printf("update: %s\n", suggestedSCUpdateCommand(binPath))
 		}
 	}

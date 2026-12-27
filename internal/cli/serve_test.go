@@ -3,6 +3,9 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -79,4 +82,46 @@ func TestShouldRunScheduledSyncHandlesSleepAndMacLockedRetry(t *testing.T) {
 	if !isMacLockedError(errors.New("sc whoami: The Mac is locked, so the Secure Enclave signing key cannot be used.")) {
 		t.Fatal("expected Mac locked error to be detected")
 	}
+}
+
+func TestAcquireServeLock(t *testing.T) {
+	dirA := t.TempDir()
+	cfgA := filepath.Join(dirA, "config.yaml")
+	dirB := t.TempDir()
+	cfgB := filepath.Join(dirB, "config.yaml")
+
+	lockA, err := acquireServeLock(cfgA)
+	if err != nil {
+		t.Fatalf("first acquireServeLock failed: %v", err)
+	}
+	raw, err := os.ReadFile(serveLockPath(cfgA))
+	if err != nil {
+		t.Fatalf("failed to read lock file: %v", err)
+	}
+	wantPID := os.Getpid()
+	if got := parseServeLockPID(raw); got != wantPID {
+		t.Fatalf("expected lock pid %d, got %d (raw=%q)", wantPID, got, string(raw))
+	}
+
+	if second, err := acquireServeLock(cfgA); err == nil {
+		second.Release()
+		t.Fatal("expected second acquireServeLock on same config dir to fail")
+	} else if !strings.Contains(err.Error(), "already running") || !strings.Contains(err.Error(), fmt.Sprintf("pid %d", wantPID)) {
+		t.Fatalf("unexpected error from second lock attempt: %v", err)
+	}
+
+	// Separate config dir (e.g. EMMLIN_CONFIG for dev vs prod) may run in parallel.
+	lockB, err := acquireServeLock(cfgB)
+	if err != nil {
+		t.Fatalf("parallel lock on different config dir failed: %v", err)
+	}
+	lockB.Release()
+
+	lockA.Release()
+
+	lockA2, err := acquireServeLock(cfgA)
+	if err != nil {
+		t.Fatalf("re-acquiring lock after Release failed: %v", err)
+	}
+	lockA2.Release()
 }

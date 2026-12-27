@@ -19,6 +19,8 @@ var (
 	ErrMacLocked = errors.New("mac locked")
 	// ErrRefreshRetryable indicates `sc` preserved the session after a transient refresh failure (exit code 30).
 	ErrRefreshRetryable = errors.New("sc session refresh temporarily unavailable (retryable)")
+	// ErrBackendGraphQL indicates Scalable's backend returned a temporary GraphQL INTERNAL_SERVER_ERROR (exit code 30).
+	ErrBackendGraphQL = errors.New("scalable backend graphql error (temporary)")
 )
 
 func expandTilde(p string) string {
@@ -164,7 +166,7 @@ func resolveBinaryWith(envOverride, configured, homeDir string) (string, error) 
 		}
 	}
 
-	installHint := "Install it via `brew install scalablecapital/tap/sc` (https://github.com/ScalableCapital/scalable-cli)"
+	installHint := "Install it via `brew install scalablecapital/tap/scalable-cli` (https://github.com/ScalableCapital/scalable-cli)"
 	if runtime.GOOS == "windows" {
 		installHint = "Download `scalable-cli.exe` from https://github.com/ScalableCapital/scalable-cli/releases and add it to PATH"
 	}
@@ -201,6 +203,10 @@ func classifySCErrorWithCode(args []string, errCode, msg string, runErr error) e
 		!strings.Contains(lower, "login required") &&
 		!strings.Contains(lower, "not logged in") {
 		return fmt.Errorf("%w: sc %s: %s", ErrRefreshRetryable, strings.Join(args, " "), msg)
+	}
+	// Check sc v1.5.0 transient GraphQL backend failure BEFORE generic authHints.
+	if strings.EqualFold(strings.TrimSpace(errCode), "backend_graphql_error") || strings.Contains(lower, "backend_graphql_error") {
+		return fmt.Errorf("%w: sc %s: %s", ErrBackendGraphQL, strings.Join(args, " "), msg)
 	}
 	authHints := []string{
 		"not logged in",
