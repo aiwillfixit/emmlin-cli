@@ -2,6 +2,8 @@
 
 Strictly **read-only**, **privacy-first**, open-source companion agent for [Emmlin](https://app.emmlin.com/) — the analytics, net-sale tax, FIFO lot, and chart cockpit for Scalable Capital traders.
 
+> **Changelog / Was ist neu:** [English](CHANGELOG.md) · [Deutsch](CHANGELOG.de.md)
+
 ## How It Works
 
 1. **Your Scalable login & 2FA stay strictly on your machine:** `emmlin-cli` wraps the official [Scalable Capital CLI (](https://github.com/ScalableCapital/scalable-cli)`sc`[)](https://github.com/ScalableCapital/scalable-cli) locally in `--local-read-only` mode. Your broker credentials never touch emmlin.
