@@ -6,6 +6,23 @@ Release-Notes für den Open-Source-Agenten **`emmlin-cli`** sowie die **[Emmlin 
 
 ---
 
+## Web-App `v0.3.22 – v0.3.23` — 28.12.2026
+
+### FIFO-Freibetrags-Optimierer v2, Junior-Steuer-Isolation & kinderfreundliche Erklärungen
+
+**Web-App (`v0.3.22 – v0.3.23`)**
+- **FIFO-Freibetrags-Optimierer v2:** berücksichtigt Live-Bid/Ask-Spreads, doppelte Ordergebühren (Verkauf + Rückkauf), die **Vorabpauschale-2026-Stundung** bei thesaurierenden ETFs sowie optional auswählbare Verlusttöpfe (mit Hinweis auf `Profil → Steuern` in Scalable). Verlustpositionen werden konsequent ausgeschlossen, und pro Position erscheint ein **empfohlener Limit-Rückkaufspreis** (inkl. XETRA-Zeiten- & BFH-Hinweis).
+- **Junior-Depots & NV-Bescheinigung:** strikte Steuer-Isolation — Junior-Depots erben niemals mehr den Rest-Freibetrag oder die Kirchensteuer der Eltern (Kinder-Standard `1.000 €` in DE, `0 %` Kirchensteuer). Tarif-Check (`FREE vs. PRIME+`), Wealth/Retirement und bei aktiver NV-Bescheinigung auch Vorabpauschale/Freibetrags-Optimierer werden sauber ausgeblendet.
+- **Kinderfreundliche Tooltips (`?`):** leicht verständliche Erklärungen für Depotwert, Gewinn/Verlust, Gebühren, Steuersatz, Kinder-Freibetrag, 30-%-ETF-Teilfreistellung, NV-Bescheinigung und Watchlist in Junior-Depots sowie in der `/shared`-Leseansicht.
+- **Komma-Eingaben & Was-ist-neu-Modal:** einheitliche deutsche Dezimaleingabe mit Komma (`,`) in allen Betragsfeldern, In-App-„Was ist neu“-Dialog mit Schritt-für-Schritt-Anleitungen sowie korrigierter Sync-Zeitstempel nach manuellem Sync.
+
+#### So prüfst du Freibetrag & Verlusttöpfe vor dem Jahresende
+1. In der **Scalable-App** unter **Profil → Steuern** deinen aktuellen Rest-Freistellungsauftrag und ggf. gefüllte Verlusttöpfe nachsehen.
+2. In Emmlin **Steuer & Gebühren → Simulator** öffnen, den Restbetrag (mit Komma, z. B. `439,91`) eintragen und auf **„Optimal berechnen“** klicken (stehen Verlusttöpfe auf `0,00 €`, Haken einfach draußen lassen).
+3. Vor dem Rückkauf zuerst die Verkaufsausführung abwarten und am besten zu XETRA-Zeiten (`09:00–17:30`) per Limit-Order zurückkaufen.
+
+---
+
 ## CLI `v0.5.0` · Web-App `v0.3.21` — 27.12.2026
 
 ### Multi-Portfolio, Scalable Junior-Depots & private Read-Only-Freigabelinks

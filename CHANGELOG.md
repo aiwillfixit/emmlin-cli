@@ -6,6 +6,23 @@ Release notes for both the open-source **`emmlin-cli`** agent and the **[Emmlin 
 
 ---
 
+## Web App `v0.3.22 – v0.3.23` — 2026-12-28
+
+### FIFO Allowance Optimizer v2, Junior Tax Isolation & Kid-Friendly Tooltips
+
+**Web App (`v0.3.22 – v0.3.23`)**
+- **FIFO Allowance Harvest Optimizer v2:** factors in live bid/ask spreads, roundtrip order fees (sell + rebuy), the **2026 Vorabpauschale deferral bonus** on accumulating ETFs, and optional loss-pot checkboxes (with guidance pointing to `Profile → Taxes` in Scalable). Overall losing positions are excluded, and each position chip shows a **suggested limit rebuy price** (with XETRA hours & BFH hints).
+- **Junior depots & NV tax-exemption:** strict tax isolation — Junior depots never inherit the parents' remaining tax allowance or church tax (child default `€1,000` in DE, `0%` church tax). Tariff check (`FREE vs. PRIME+`), Wealth/Retirement cards, and (when NV tax-exempt is active) Vorabpauschale & allowance optimizer are cleanly hidden.
+- **Kid-friendly tooltips (`?`):** plain-language explanations for portfolio value, profit/loss, fees, tax rate, child allowance, 30% ETF partial exemption, NV tax-exemption certificate, and watchlist columns across Junior depots and the `/shared` read-only view.
+- **Comma decimal inputs & What's New modal:** unified comma (`,`) decimal formatting across all money inputs, an in-app bilingual What's New modal with step-by-step guides, and an updated sync timestamp after manual syncs.
+
+#### How to check your allowance & loss pots before year-end
+1. In the **Scalable app**, open **Profile → Taxes** to check your exact remaining allowance and whether any loss pots are above `€0.00`.
+2. In Emmlin, open **Tax & Fees → Simulator**, enter your remaining allowance (e.g. `439,91`), and click **Calculate optimal** (leave loss-pot checkboxes unchecked if they are `0.00`).
+3. Wait for the sell order to execute before rebuying, and consider a limit buy order during XETRA trading hours (`09:00–17:30`).
+
+---
+
 ## CLI `v0.5.0` · Web App `v0.3.21` — 2026-12-27
 
 ### Multi-Portfolio, Scalable Junior Depots & Private Read-Only Share Links
